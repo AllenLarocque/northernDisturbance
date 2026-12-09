@@ -1,0 +1,7 @@
+^\.github$
+^\.gitignore$
+^\.Rprofile$
+^README\.md$
+^cache$
+^inputs$
+^outputs$
