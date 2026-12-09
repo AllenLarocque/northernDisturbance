@@ -26,22 +26,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ steps.rlib.outputs.path }}
-          key: R-${{ runner.os }}-4.5.3-${{ hashFiles('DESCRIPTION') }}
+          key: R-${{ runner.os }}-4.5.3-${{ hashFiles('DESCRIPTION', 'tools/ci/provision.R') }}
           restore-keys: R-${{ runner.os }}-4.5.3-
       - name: Provision packages (bootstrap, then Require)
-        shell: Rscript {0}
-        run: |
-          options(
-            pkgType = "both",
-            repos = c(
-              PredictiveEcology = "https://predictiveecology.r-universe.dev",
-              CRAN = "https://packagemanager.posit.co/cran/__linux__/noble/latest"
-            ))
-          source("https://raw.githubusercontent.com/PredictiveEcology/pemisc/refs/heads/development/R/getOrUpdatePkg.R")
-          getOrUpdatePkg("Require", "1.0.1.9003")
-          Require::setupOff()
-          Require::Require(c("data.table", "terra", "testthat", "pkgload"), require = FALSE)
+        run: Rscript tools/ci/provision.R
       - name: Test
-        shell: Rscript {0}
-        run: |
-          testthat::test_local(".", stop_on_failure = TRUE)
+        run: Rscript tools/ci/run-tests.R
