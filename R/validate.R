@@ -107,6 +107,11 @@ validateFeatures <- function(x, types = NULL) {
 #' Overrides set a zone of influence or priority for single features, per
 #' framework and variant. The key is `featureID`, `framework`, `variant`.
 #'
+#' An `NA` in `zoiM` or `priority` means the override does not set that
+#' value: the feature's type rule from [resolveZoiRules()] applies (the
+#' zone-of-influence step uses the rule priority when the override's is
+#' `NA`). `resolveZoiRules()` itself does not read overrides.
+#'
 #' @param ov A `data.frame` with columns `featureID`, `framework`, `variant`,
 #'   `zoiM`, `priority`, `source`, `evidence`.
 #' @param x The `disturbanceFeatures` object the overrides refer to.

@@ -18,3 +18,10 @@
 * Registry content: disturbance types, CLDF and ILC type maps, Bathurst CLDF
   plan zone-of-influence rules, and the plan's thresholds for the five range
   assessment areas, each row citing its source.
+* Zone-of-influence priorities follow one scale, the hierarchy in CLDF
+  Appendix B Table 3 (1 takes precedence). `adaptILC()` overrides keep the
+  ILC `ZOI` but leave `priority` `NA` (the ILC `Priority` is GNWT's own
+  scale), so the type rule's priority applies.
+* typeMaps gains `defersToCodeClass`: a label such as `Highway Bridge` on a
+  line whose `FCODE` maps to a type of that class (`road`) takes the code's
+  type; every other disagreement still stops `adaptILC()`.

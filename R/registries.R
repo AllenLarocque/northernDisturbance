@@ -38,7 +38,11 @@ registryColumns <- function(name) {
     herds = c(herd = chr, ecotype = chr, rangeSource = chr, frameworks = chr),
     sources = c(sourceKey = chr, url = chr, geometry = chr, licence = chr,
                 jurisdiction = chr, adapter = chr),
-    typeMaps = c(sourceFamily = chr, sourceType = chr, type = chr),
+    # defersToCodeClass: for a label that can sit on a coded feature (a bridge),
+    # the disturbanceTypes class(es), "|"-separated, whose code type wins over
+    # the label's type (see adaptILC()).
+    typeMaps = c(sourceFamily = chr, sourceType = chr, type = chr,
+                 defersToCodeClass = chr),
     disturbanceTypes = c(type = chr, class = chr, defaultWidthM = num,
                          recoveryRule = chr, vegSeverity = num,
                          vegSeverityBasis = chr, vegPrescription = chr),

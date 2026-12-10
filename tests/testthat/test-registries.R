@@ -270,7 +270,8 @@ test_that("missing key values error, naming the column", {
 test_that("duplicate keys compare columns, not pasted strings", {
   tm <- data.table::data.table(
     sourceFamily = c("a / b", "a"), sourceType = c("c", "b / c"),
-    type = c("x", "y"), source = NA_character_, evidence = "test fixture"
+    type = c("x", "y"), defersToCodeClass = NA_character_,
+    source = NA_character_, evidence = "test fixture"
   )
   expect_invisible(validateRegistry("typeMaps", tm))
   # An override with one of these keys replaces only its own row.

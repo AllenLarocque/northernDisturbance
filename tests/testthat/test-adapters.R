@@ -46,7 +46,8 @@ ilcAreasFixture <- function() {
 fixtureMaps <- function() {
   rbind(registry("typeMaps"), data.table::data.table(
     sourceFamily = "ilc", sourceType = c("Test Winter Road", "Test Highway"),
-    type = c("winterRoad", "highway"), source = NA_character_,
+    type = c("winterRoad", "highway"), defersToCodeClass = NA_character_,
+    source = NA_character_,
     evidence = "Assumption: test fixture"
   ))
 }
@@ -71,7 +72,9 @@ test_that("the shipped typeMaps point only at known disturbance types", {
   expect_setequal(tm[sourceFamily == "cldf"]$sourceType, c(
     "SETTLEMENT", "MINE_ACTIV", "MINE_PAST", "MIN_EXPL", "QUARRY", "CAMP",
     "GEN_IND", "POWR_GEN", "COMM", "MISC", "AIRSTRIP", "HW", "AR", "MAR", "WR",
-    "WR_TC", "EC"))
+    "WR_TC", "EC", "PORT", "SL"))
+  cls <- unlist(strsplit(stats::na.omit(tm$defersToCodeClass), "|", fixed = TRUE))
+  expect_true(all(cls %in% registry("disturbanceTypes")$class))
   zr <- registry("zoiRules")
   expect_true(all(zr$type %in% registry("disturbanceTypes")$type))
   expect_identical(zr[type == "settlement"]$zoiM, 15000)
@@ -107,8 +110,8 @@ test_that("adaptCLDFFootprint returns features, overrides and seasons", {
 
 test_that("adaptCLDFFootprint stops on an unmapped code, a type with no rule and a bad season", {
   v <- cldfFixture()
-  v$T1_FCODE[2] <- "PORT"
-  expect_error(adaptCLDFFootprint(v), "unmapped source labels: PORT")
+  v$T1_FCODE[2] <- "XYZ"
+  expect_error(adaptCLDFFootprint(v), "unmapped source labels: XYZ")
   rules <- resolveZoiRules("bathurstCLDF", "plan")
   expect_error(adaptCLDFFootprint(cldfFixture(), rules = rules[type != "winterRoad"]),
                "no zoiRules row.*winterRoad")
@@ -122,8 +125,9 @@ test_that("adaptCLDFFootprint stops on an unmapped code, a type with no rule and
 
 test_that("adaptCLDFFootprint warns when a type's rule has no priority", {
   v <- cldfFixture()
-  v$T1_FCODE[1] <- "CAMP"
-  expect_warning(out <- adaptCLDFFootprint(v), "no priority.*camp")
+  # SL is not ranked in App. B Table 3, so its rule has no priority.
+  v$T1_FCODE[1] <- "SL"
+  expect_warning(out <- adaptCLDFFootprint(v), "no priority.*ilcCodeSL")
   expect_true(is.na(out$overrides$priority[1]))
 })
 
@@ -141,10 +145,12 @@ test_that("adaptILC adapts lines and areas", {
   expect_identical(f$attr$source, c("ilcLines", "ilcLines", "ilcAreas", "ilcAreas"))
   expect_identical(nrow(f$lines), 2)
   expect_identical(nrow(f$polygons), 2)
-  # Overrides only where the line carries ZOI or Priority.
+  # Overrides only where the line carries a ZOI.
   expect_identical(out$overrides$featureID, "ilcLines:L2")
   expect_identical(out$overrides$zoiM, 5000)
-  expect_identical(out$overrides$priority, 13)
+  # The ILC Priority (13) is GNWT's own scale: the override leaves it NA.
+  expect_identical(out$overrides$priority, NA_real_)
+  expect_match(out$overrides$evidence, "Priority.*own scale")
   expect_invisible(validateOverrides(out$overrides, f))
 })
 
@@ -182,8 +188,8 @@ test_that("adaptILC stops on unmapped labels and unmapped codes", {
   expect_match(err, "Hovercraft Pad")
   expect_match(err, "Mystery")
   v <- ilcLinesFixture()
-  v$FCODE[2] <- "SL"
-  expect_error(adaptILC(v), "unmapped source labels: SL")
+  v$FCODE[2] <- "ZZ"
+  expect_error(adaptILC(v), "unmapped source labels: ZZ")
 })
 
 test_that("sourceAdapters parses the adapter column", {
@@ -225,4 +231,68 @@ test_that("the sources registry names adapters that exist", {
     f <- getExportedValue("northernDisturbance", fn)
     expect_true(all(a$arg[a$fun == fn] %in% names(formals(f))), info = fn)
   }
+})
+
+test_that("an ILC line with only Priority gets no override", {
+  v <- ilcLinesFixture()
+  v$Priority[1] <- 5
+  out <- adaptILC(v)
+  expect_identical(out$overrides$featureID, "ilcLines:L2")
+})
+
+test_that("a bridge on a coded road line takes the road's type from its FCODE", {
+  v <- ilcLinesFixture()
+  v$FCODE[2] <- "HW"
+  out <- adaptILC(v)
+  expect_identical(out$features$attr$type, c("trail", "highway"))
+  expect_identical(out$features$attr$sourceType, c("Trail", "Highway Bridge"))
+  # Any road class counts, as declared in defersToCodeClass.
+  v$FCODE[2] <- "WR"
+  expect_identical(adaptILC(v)$features$attr$type[2], "winterRoad")
+  # A code of another class still disagrees.
+  v$FCODE[2] <- "COMM"
+  err <- tryCatch(adaptILC(v), error = conditionMessage)
+  expect_match(err, "disagree")
+  expect_match(err, "L2")
+  # The exception is data: without defersToCodeClass the bridge stops too.
+  maps <- data.table::copy(registry("typeMaps"))[, defersToCodeClass := NA_character_]
+  v$FCODE[2] <- "HW"
+  expect_error(adaptILC(v, maps = maps), "disagree")
+})
+
+test_that("validateOverrides accepts an NA priority (the rule priority applies)", {
+  out <- adaptILC(ilcLinesFixture())
+  expect_true(is.na(out$overrides$priority))
+  expect_invisible(validateOverrides(out$overrides, out$features))
+})
+
+test_that("zoiRules priorities follow CLDF App. B Table 3", {
+  zr <- resolveZoiRules("bathurstCLDF", "plan")
+  ranked <- c("settlement", "mineActive", "powerGeneration", "marinePort",
+              "mineralExploration", "quarry", "camp", "airstrip", "mineClosed",
+              "highway", "haulRoad", "allSeasonRoad", "powerline", "winterRoadTC",
+              "communication", "industrial", "misc", "winterRoad")
+  expect_identical(zr$priority[match(ranked, zr$type)], as.double(1:18))
+  unranked <- c("culvert", "stagingArea", "fuelStorage", "ilcCodeSL")
+  expect_true(all(is.na(zr$priority[match(unranked, zr$type)])))
+  expect_true(all(grepl("TODO", zr$evidence[match(unranked, zr$type)])))
+  expect_identical(zr$zoiM[match(c("culvert", "stagingArea", "fuelStorage"), zr$type)],
+                   c(1000, 1000, 1000))
+  expect_true(all(grepl("analogy", zr$evidence[match(c("culvert", "stagingArea",
+                                                       "fuelStorage"), zr$type)])))
+  expect_identical(zr[type == "ilcCodeSL"]$zoiM, 500)
+  expect_identical(zr[type == "marinePort"]$zoiM, 5000)
+  expect_false("oilGas" %in% zr$type)
+  expect_identical(mapSourceTypes(c("PORT", "SL"), "cldf"), c("marinePort", "ilcCodeSL"))
+})
+
+test_that("oilGas features stop where a rule is required", {
+  v <- cldfFixture()
+  maps <- rbind(registry("typeMaps"), data.table::data.table(
+    sourceFamily = "cldf", sourceType = "OG", type = "oilGas",
+    defersToCodeClass = NA_character_, source = NA_character_,
+    evidence = "Assumption: test fixture"
+  ))
+  v$T1_FCODE[1] <- "OG"
+  expect_error(adaptCLDFFootprint(v, maps = maps), "no zoiRules row.*oilGas")
 })

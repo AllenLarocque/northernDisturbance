@@ -98,8 +98,11 @@ adaptCLDFFootprint <- function(v, maps = registry("typeMaps"),
 #' layer 213) and areas (source `ilcAreas`, layer 214) into disturbance
 #' features. Types come from `DisturbanceType` (the `ilc` typeMaps family).
 #' Where a line also has an `FCODE`, that code is mapped with the `cldf`
-#' family and the two types must agree. Lines stay lines: their width is
-#' kept in `widthM` and applied later.
+#' family and the two types must agree, with one data-driven exception: if
+#' the label's typeMaps row names the class of the code's type in
+#' `defersToCodeClass` (a bridge on a road, say), the feature takes the
+#' code's type. Lines stay lines: their width is kept in `widthM` and applied
+#' later.
 #'
 #' @param lines A line `SpatVector` with fields `UID`, `DisturbanceType`,
 #'   `FCODE`, `ZOI`, `Priority`, `LinearWidth_m`, `YearOnLandscape`,
@@ -109,14 +112,18 @@ adaptCLDFFootprint <- function(v, maps = registry("typeMaps"),
 #' @param maps A typeMaps registry.
 #' @param sources A sources registry; the layer URL becomes the override
 #'   `source`.
+#' @param types A disturbanceTypes registry, for the class of code types.
 #' @return A list of `features` and `overrides` as for
 #'   [adaptCLDFFootprint()]. Overrides (framework `bathurstCLDF`, variant
-#'   `plan`) come from line `ZOI` and `Priority` where either is not `NA`.
+#'   `plan`) carry the line `ZOI` where it is not `NA`. Their `priority` is
+#'   always `NA`: the ILC `Priority` field is GNWT's own scale, so the
+#'   priority of the feature's type rule (App. B Table 3) applies instead.
 #'   Stops on missing fields, unmapped labels or codes, and on lines whose
 #'   `FCODE` and `DisturbanceType` give different types (naming their UIDs).
 #' @export
 adaptILC <- function(lines = NULL, areas = NULL, maps = registry("typeMaps"),
-                     sources = registry("sources")) {
+                     sources = registry("sources"),
+                     types = registry("disturbanceTypes")) {
   if (is.null(lines) && is.null(areas)) {
     stop("adaptILC: give at least one of lines and areas", call. = FALSE)
   }
@@ -132,7 +139,10 @@ adaptILC <- function(lines = NULL, areas = NULL, maps = registry("typeMaps"),
     coded <- !is.na(code) & nzchar(code)
     codeType <- rep(NA_character_, length(code))
     codeType[coded] <- mapSourceTypes(code[coded], "cldf", maps)
-    bad <- coded & codeType != type
+    differ <- coded & codeType != type
+    defer <- differ & defersToCode(d$DisturbanceType, codeType, maps, types)
+    type[defer] <- codeType[defer]
+    bad <- differ & !defer
     if (any(bad)) {
       stop("adaptILC: FCODE and DisturbanceType disagree for UIDs: ",
            idList(paste0(d$UID[bad], " (FCODE ", code[bad], " -> ", codeType[bad],
@@ -143,13 +153,14 @@ adaptILC <- function(lines = NULL, areas = NULL, maps = registry("typeMaps"),
     attr <- ilcAttr(d, id, type, "ilcLines")
     data.table::set(attr, j = "widthM", value = as.double(d$LinearWidth_m))
     features <- addAdapted(attr, lines, id, features)
-    has <- !is.na(d$ZOI) | !is.na(d$Priority)
+    has <- !is.na(d$ZOI)
     overrides <- data.table::data.table(
       featureID = id[has], framework = "bathurstCLDF", variant = "plan",
-      zoiM = as.double(d$ZOI[has]), priority = as.double(d$Priority[has]),
+      zoiM = as.double(d$ZOI[has]), priority = NA_real_,
       source = rep(sourceUrl("ilcLines", sources), sum(has)),
-      evidence = rep("zoiM and priority from attributes ZOI and Priority of the ILC line",
-                     sum(has))
+      evidence = rep(paste("zoiM from attribute ZOI of the ILC line; priority NA on purpose:",
+                           "the ILC Priority attribute is GNWT's own scale, so the type rule's",
+                           "priority (CLDF App. B Table 3) applies"), sum(has))
     )
   }
   if (!is.null(areas)) {
@@ -291,6 +302,19 @@ combineFeatures <- function(a, b) {
   out$attr <- rbind(a$attr, b$attr)
   for (set in geomSets) out[[set]] <- rbind(a[[set]], b[[set]])
   validateFeatures(out)
+}
+
+# TRUE where the typeMaps row of an ILC label defers to a code type of one of
+# the classes in its defersToCodeClass ("|"-separated).
+defersToCode <- function(labels, codeType, maps, types) {
+  row <- match(labels, maps$sourceType[maps$sourceFamily == "ilc"])
+  classes <- maps$defersToCodeClass[maps$sourceFamily == "ilc"][row]
+  codeClass <- types$class[match(codeType, types$type)]
+  ok <- !is.na(classes) & nzchar(classes) & !is.na(codeClass)
+  for (i in which(ok)) {
+    ok[i] <- codeClass[i] %in% strsplit(classes[i], "|", fixed = TRUE)[[1]]
+  }
+  ok
 }
 
 # The URL of a source, or its key if the registry has none.
