@@ -1,1 +1,13 @@
-# Written by hand in Phase 0 (no exports yet).
+# Written by hand (roxygen is not run in CI); keep in step with @export tags.
+export(addFeatures)
+export(featureColumns)
+export(featureGeoms)
+export(newFeatures)
+export(queryFeatures)
+export(seasonLevels)
+export(setStatus)
+export(statusLevels)
+export(validateFeatures)
+export(validateOverrides)
+importFrom(data.table,data.table)
+importFrom(terra,vect)
