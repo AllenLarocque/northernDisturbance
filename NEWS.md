@@ -33,3 +33,14 @@
 * Fixed `resolveZoiRules()` and `variantChain()`: the framework filter inside
   a data.table subset compared the column with itself, so rows of other
   frameworks leaked in.
+* Influence zones: `featuresAtYear()` selects features on the landscape in a
+  year; `buildInfluence()` buffers counting features by their zone of
+  influence (per-feature override for the exact framework and variant, else
+  the sampled rule width), dissolves by type and gives overlaps to the lower
+  priority number, so per-type areas sum to the area of the union. It stops
+  on types with no rule, zones with no priority, override priorities that
+  differ from their type's, lines or points with no width, and geometry not
+  in `ESRI:102002`. Buffers use `quadsegs = 30` by default. Invalid
+  geometries are repaired with `terra::makeValid()` (with a message), and
+  overrides follow the variant chain like rules (most specific wins).
+* `validateFeatures()` rejects empty geometries, naming their featureIDs.
