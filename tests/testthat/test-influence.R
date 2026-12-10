@@ -248,7 +248,7 @@ bowtie <- "POLYGON ((0 0, 1000 1000, 1000 0, 0 1000, 0 0))" # true area 500,000
 
 test_that("an invalid (bowtie) polygon is repaired, with a message", {
   x <- feats(bowtie, type = "settlement")
-  expect_message(out <- bi(x, overrides = ov("f1", 0)), "repaired 1 invalid.*f1")
+  expect_message(out <- bi(x, overrides = ov("f1", 0)), "repaired 1 invalid polygon geometries.*f1")
   expect_equal(out$area_m2, 5e5, tolerance = 1e-9)
   expect_message(out <- bi(x, overrides = ov("f1", 100)), "repaired")
   fixed <- terra::makeValid(terra::vect(bowtie, crs = crs))
@@ -293,4 +293,24 @@ test_that("quadsegs must be a whole number", {
   x <- feats(sq(0), type = "settlement")
   expect_error(bi(x, quadsegs = 2.5), "whole number")
   expect_error(bi(x, quadsegs = 0), "whole number")
+})
+
+zeroArea <- "POLYGON ((0 0, 1000 0, 2000 0, 0 0))"
+
+test_that("a zero-area polygon is dropped with a message", {
+  x <- feats(zeroArea, type = "settlement")
+  expect_message(out <- bi(x), "zero-area polygon dropped: contributes no area.*f1")
+  expect_equal(nrow(out), 0)
+  expect_identical(names(out), c("type", "priority", "zoiUsedM", "area_m2"))
+  # Mixed with a valid feature and a bowtie (repaired, not dropped).
+  x <- feats(c(zeroArea, sq(5000), bowtie), type = "settlement")
+  msgs <- character(0)
+  out <- withCallingHandlers(bi(x, overrides = ov(c("f1", "f2", "f3"), 0)),
+                             message = function(m) {
+                               msgs <<- c(msgs, conditionMessage(m))
+                               invokeRestart("muffleMessage")
+                             })
+  expect_true(any(grepl("zero-area polygon dropped.*f1", msgs)))
+  expect_true(any(grepl("repaired 1 invalid polygon geometries.*f3", msgs)))
+  expect_equal(out$area_m2, 500 * 500 + 5e5, tolerance = 1e-9)
 })
