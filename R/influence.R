@@ -41,10 +41,12 @@ featuresAtYear <- function(x, year) {
 #' 4. Footprint: a polygon as it is (invalid geometries, such as a
 #'    self-intersecting "bowtie", are first repaired with
 #'    [terra::makeValid()], which keeps the polygon parts, with a message
-#'    naming the repaired features; an invalid polygon of zero area whose
-#'    repair gives a line, a point or nothing is dropped, with a message
-#'    naming it, since it has no area to contribute, even with a zone; any
-#'    other failed repair stops); a line buffered by `widthM / 2`, or by
+#'    naming the repaired features. An invalid polygon of zero area
+#'    collapses to a line or point: if its zone width is above 0, that line
+#'    or point is buffered by the zone width (the footprint adds no area, the
+#'    zone counts); if the width is 0 or `NA`, or nothing is left, it is
+#'    dropped, contributing no area. Both cases give a message naming the
+#'    features. Any other failed repair stops); a line buffered by `widthM / 2`, or by
 #'    the type's `defaultWidthM / 2` when `widthM` is `NA`; a point buffered
 #'    by `defaultWidthM / 2`. A line or point with no positive width stops.
 #'    Lines and points are buffered once, by footprint half-width plus zone
@@ -167,16 +169,19 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
   for (set in geomSets) {
     ids <- a$featureID[gt == set]
     if (!length(ids)) next
-    g <- repairGeoms(featureGeoms(queryFeatures(x, featureID = ids)), set, fail)
-    if (!nrow(g)) next
+    g <- featureGeoms(queryFeatures(x, featureID = ids))
+    rep <- repairGeoms(g, set, dist[match(g$featureID, a$featureID)], quadsegs, fail)
+    g <- rep$g
+    parts <- list()
+    if (!is.null(rep$zones)) parts$z <- rep$zones[, "type"]
     d <- dist[match(g$featureID, a$featureID)]
     g <- g[, "type"]
     pos <- d > 0
-    parts <- list()
     if (any(pos)) parts$b <- terra::buffer(g[pos], width = d[pos], quadsegs = quadsegs)
     if (any(!pos)) parts$p <- g[!pos]
     zones <- c(zones, unname(parts))
   }
+  zones <- Filter(function(z) nrow(z) > 0L, zones)
   if (!length(zones)) return(emptyInfluence())
   zones <- do.call(rbind, zones)
   zones <- terra::aggregate(zones, by = "type", dissolve = TRUE, count = FALSE)
@@ -207,36 +212,48 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
 
 # Repairs invalid geometries with terra::makeValid() (for polygons it keeps
 # the polygon parts), with a message naming them. An invalid polygon of zero
-# area whose repair is not a non-empty polygon (a line, a point or nothing)
-# is dropped with a message: it has no area to contribute. Any other failed
-# repair stops.
-repairGeoms <- function(g, set, fail) {
+# area collapses to a line or point: with a zone width d > 0 that collapsed
+# geometry is buffered by d (its footprint adds no area, its zone counts);
+# with d 0 or NA, or nothing left, it is dropped. Both with a message. Any
+# other failed repair stops. Returns list(g = the geometries to buffer as
+# usual, zones = finished zones of collapsed polygons, or NULL).
+repairGeoms <- function(g, set, d, quadsegs, fail) {
   invalid <- !terra::is.valid(g)
-  if (!any(invalid)) return(g)
+  if (!any(invalid)) return(list(g = g, zones = NULL))
   bad <- invalid
   one <- sub("s$", "", set)
-  drop <- rep(FALSE, nrow(g))
-  fixedZero <- list()
+  fixed <- list()
+  zones <- list()
   if (set == "polygons") {
     # Repaired one at a time: makeValid() of a group silently drops a
     # zero-area polygon, so the rows would no longer line up.
     zero <- bad & terra::expanse(g, unit = "m", transform = FALSE) == 0
+    drop <- character(0)
+    collapsed <- character(0)
     for (i in which(zero)) {
       f <- tryCatch(terra::makeValid(g[i]), error = function(e) NULL)
-      if (is.null(f) || nrow(f) != 1L || terra::geomtype(f) != "polygons" ||
-          emptyGeoms(f)) {
-        drop[i] <- TRUE
+      if (is.null(f) || nrow(f) != 1L || emptyGeoms(f)) {
+        drop <- c(drop, g$featureID[i])
+      } else if (terra::geomtype(f) == "polygons") {
+        fixed[[length(fixed) + 1L]] <- f
+      } else if (!is.na(d[i]) && d[i] > 0) {
+        zones[[length(zones) + 1L]] <- terra::buffer(f, width = d[i], quadsegs = quadsegs)
+        collapsed <- c(collapsed, paste0(g$featureID[i], " (", terra::geomtype(f), ")"))
       } else {
-        fixedZero[[length(fixedZero) + 1L]] <- f
+        drop <- c(drop, g$featureID[i])
       }
     }
-    if (any(drop)) {
+    if (length(collapsed)) {
+      message("buildInfluence: zero-area polygon buffered as line/point by its zone ",
+              "width (", length(collapsed), " features; featureIDs ",
+              idList(collapsed), ")")
+    }
+    if (length(drop)) {
       message("buildInfluence: zero-area polygon dropped: contributes no area ",
-              "(", sum(drop), " features; featureIDs ", idList(g$featureID[drop]), ")")
+              "(", length(drop), " features; featureIDs ", idList(drop), ")")
     }
     bad <- bad & !zero
   }
-  fixed <- fixedZero
   if (any(bad)) {
     ids <- g$featureID[bad]
     f <- terra::makeValid(g[bad])
@@ -256,7 +273,8 @@ repairGeoms <- function(g, set, fail) {
             " geometries with terra::makeValid() (featureIDs ",
             idList(fixed$featureID), ")")
   }
-  do.call(rbind, c(list(g[!invalid]), if (length(fixed)) list(fixed)))
+  list(g = do.call(rbind, c(list(g[!invalid]), if (length(fixed)) list(fixed))),
+       zones = if (length(zones)) do.call(rbind, zones))
 }
 
 # Override zoiM and priority per featureID (NA where none), from the rows of

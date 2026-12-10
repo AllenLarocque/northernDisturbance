@@ -297,9 +297,20 @@ test_that("quadsegs must be a whole number", {
 
 zeroArea <- "POLYGON ((0 0, 1000 0, 2000 0, 0 0))"
 
-test_that("a zero-area polygon is dropped with a message", {
+test_that("a zero-area polygon with a zone is buffered as its collapsed line", {
+  # industrial: 1000 m rule.
+  x <- feats(zeroArea, type = "industrial")
+  expect_message(out <- bi(x), "zero-area polygon buffered as line/point.*f1 \\(lines\\)")
+  collapsed <- terra::makeValid(terra::vect(zeroArea, crs = crs))
+  expect_identical(terra::geomtype(collapsed), "lines")
+  expect_equal(out$area_m2, area(terra::buffer(collapsed, 1000, quadsegs = q)),
+               tolerance = 1e-6)
+})
+
+test_that("a zero-area polygon with zone 0 is dropped with a message", {
   x <- feats(zeroArea, type = "settlement")
-  expect_message(out <- bi(x), "zero-area polygon dropped: contributes no area.*f1")
+  expect_message(out <- bi(x, overrides = ov("f1", 0)),
+                 "zero-area polygon dropped: contributes no area.*f1")
   expect_equal(nrow(out), 0)
   expect_identical(names(out), c("type", "priority", "zoiUsedM", "area_m2"))
   # Mixed with a valid feature and a bowtie (repaired, not dropped).
