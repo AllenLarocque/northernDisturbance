@@ -15,7 +15,7 @@ Imports:
     curl,
     data.table,
     jsonlite,
-    reproducible,
+    reproducible (>= 3.2.1.9095),
     stats,
     terra,
     tools,

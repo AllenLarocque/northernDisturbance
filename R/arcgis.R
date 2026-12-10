@@ -134,9 +134,10 @@ esriFieldTypes <- function(fields) {
 #' The default `fetch` of [arcgisLayer()]: a GET request with a timeout. A
 #' request that fails with HTTP 5xx, a timeout or a connection error is
 #' retried up to `retries` times, waiting `backoff`, `2 * backoff`,
-#' `4 * backoff`, ... seconds. It stops without retrying on any other status
-#' than 200 (such as 4xx) or a body with a top-level `"error"` (ArcGIS reports
-#' errors that way with HTTP 200).
+#' `4 * backoff`, ... seconds; so is an HTTP 200 body whose top-level `"error"`
+#' has a code of 500 or more (ArcGIS reports server-side failures, such as a
+#' query timeout, that way). It stops without retrying on any other status
+#' than 200 (such as 4xx) or on a body error with a code below 500.
 #'
 #' @param url Request URL, without a query string.
 #' @param query Named list of query parameters, each a single non-`NA` value
@@ -152,7 +153,15 @@ arcgisFetch <- function(url, query = list(), timeout = 300, retries = 3,
   attempt <- 0L
   repeat {
     res <- tryCatch(arcgisRequest(url, timeout), error = function(e) e)
-    retryable <- if (inherits(res, "error")) TRUE else res$status_code >= 500L
+    retryable <- if (inherits(res, "error")) {
+      TRUE
+    } else if (res$status_code == 200L) {
+      # ArcGIS reports server-side failures (such as a query timeout) as
+      # HTTP 200 with {"error":{"code":5xx}}; those are retried too.
+      isTRUE(arcgisErrorCode(responseText(res)) >= 500)
+    } else {
+      res$status_code >= 500L
+    }
     if (!retryable || attempt >= retries) break
     Sys.sleep(backoff * 2^attempt)
     attempt <- attempt + 1L
@@ -165,10 +174,30 @@ arcgisFetch <- function(url, query = list(), timeout = 300, retries = 3,
   if (res$status_code != 200L) {
     stop("arcgisFetch: HTTP ", res$status_code, " (", url, tries, ")", call. = FALSE)
   }
+  txt <- responseText(res)
+  tryCatch(arcgisCheckBody(txt), error = function(e) {
+    stop(conditionMessage(e), tries, call. = FALSE)
+  })
+  txt
+}
+
+responseText <- function(res) {
   txt <- rawToChar(res$content)
   Encoding(txt) <- "UTF-8"
-  arcgisCheckBody(txt)
   txt
+}
+
+# The top-level error code of an ArcGIS response, or NA if there is none (or
+# the body is not JSON). Only short bodies are parsed: an error body is small,
+# and a large page is checked once, by arcgisCheckBody().
+arcgisErrorCode <- function(txt) {
+  if (nchar(txt, type = "bytes") > 65536L) return(NA_integer_)
+  body <- tryCatch(jsonlite::parse_json(txt, simplifyVector = FALSE),
+                   error = function(e) NULL)
+  if (!is.list(body) || is.null(names(body)) || !"error" %in% names(body)) {
+    return(NA_integer_)
+  }
+  suppressWarnings(as.integer(body$error$code[1]))
 }
 
 # url with query appended. Each query entry must be one non-NA value.
@@ -313,7 +342,7 @@ writeVectorAtomic <- function(v, destfile) {
 #' The one way modules get a source layer. Looks `sourceKey` up in the
 #' `sources` registry (with `overrides$sources`). If its `url` is an existing
 #' local file (such as a test fixture), that file is read and projected to
-#' `ESRI:102002`, like a downloaded layer. Otherwise the layer
+#' `ESRI:102002`, like a downloaded layer (a file without a CRS stops). Otherwise the layer
 #' is downloaded by [reproducible::prepInputs()] with [arcgisLayer()] as its
 #' download function, to `<sourceKey>.gpkg` in `destinationPath`; prepInputs
 #' records the file in `CHECKSUMS.txt` and reuses it while it matches. A
@@ -336,7 +365,17 @@ getSourceLayer <- function(sourceKey, destinationPath, overrides = NULL) {
          paste(src$sourceKey, collapse = ", "), call. = FALSE)
   }
   layerUrl <- row$url
-  if (file.exists(layerUrl)) return(terra::project(terra::vect(layerUrl), "ESRI:102002"))
+  if (file.exists(layerUrl)) {
+    v <- terra::vect(layerUrl)
+    # A GeoPackage stores a missing CRS as "Undefined geographic SRS" (lon/lat
+    # on an unknown datum), so that counts as no CRS too.
+    crsName <- terra::crs(v, describe = TRUE)$name
+    if (terra::crs(v) == "" || isTRUE(grepl("^Undefined", crsName))) {
+      stop("getSourceLayer: local file for ", sourceKey, " has no CRS: ", layerUrl,
+           call. = FALSE)
+    }
+    return(terra::project(v, "ESRI:102002"))
+  }
 
   # The dlFun contract of reproducible (checked against 3.2.1.9095):
   # - a quoted dlFun is evaluated with `targetFile` and `destinationPath`

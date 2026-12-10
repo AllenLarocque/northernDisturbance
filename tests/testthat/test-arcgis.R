@@ -372,8 +372,40 @@ test_that("arcgisFetch does not retry a 4xx or an error body", {
   n <- 0L
   local_mocked_bindings(arcgisRequest = function(url, timeout) {
     n <<- n + 1L
-    okResponse('{"error":{"code":500,"message":"server"}}')
+    okResponse('{"error":{"code":400,"message":"bad where"}}')
   })
-  expect_error(arcgisFetch("https://x", backoff = 0), "ArcGIS error 500")
+  expect_error(arcgisFetch("https://x", backoff = 0), "ArcGIS error 400")
   expect_identical(n, 1L)
+})
+
+test_that("arcgisFetch retries an HTTP 200 body with an error code >= 500", {
+  n <- 0L
+  local_mocked_bindings(arcgisRequest = function(url, timeout) {
+    n <<- n + 1L
+    if (n < 3L) okResponse('{"error":{"code":500,"message":"query timed out"}}')
+    else okResponse('{"count":3}')
+  })
+  expect_identical(arcgisFetch("https://x", backoff = 0), '{"count":3}')
+  expect_identical(n, 3L)
+  n <- 0L
+  local_mocked_bindings(arcgisRequest = function(url, timeout) {
+    n <<- n + 1L
+    okResponse('{"error":{"code":504,"message":"timeout"}}')
+  })
+  expect_error(arcgisFetch("https://x", backoff = 0, retries = 3),
+               "ArcGIS error 504.*after 4 attempts")
+  expect_identical(n, 4L)
+})
+
+test_that("getSourceLayer stops on a local fixture without a CRS", {
+  v <- terra::vect(cbind(c(0, 1), c(0, 1)), atts = data.frame(id = 1:2))
+  src <- registry("sources")[sourceKey == "cldfRAA"]
+  # GeoPackage reads back as "Undefined geographic SRS"; shapefile as "".
+  for (ext in c(".gpkg", ".shp")) {
+    fixture <- withr::local_tempfile(fileext = ext)
+    terra::writeVector(v, fixture)
+    src$url <- fixture
+    expect_error(getSourceLayer("cldfRAA", tempdir(), overrides = list(sources = src)),
+                 "has no CRS")
+  }
 })
