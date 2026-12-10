@@ -111,3 +111,18 @@ test_that("wrong CRS, geometry, fields or unit names stop", {
   expect_error(cldfReferenceMetrics(t117, mkRAA()[0]), "raa114 has no rows")
   expect_error(cldfReferenceMetrics(data.frame(), mkRAA()), "total117 must be a SpatVector")
 })
+
+test_that("a layer 117 of empty geometries only gives 0 for every RAA", {
+  t117 <- mk117(c("POLYGON EMPTY", "POLYGON EMPTY"))
+  out <- cldfReferenceMetrics(t117, mkRAA())
+  expect_equal(out$unit, paste("Area", 1:3))
+  expect_equal(out$referenceKm2, c(0, 0, 0))
+})
+
+test_that("non-breaking spaces in CEMF_STAT are normalised like spaces", {
+  nb <- " "
+  raa <- mkRAA(c(paste0("Desirable", nb), paste0(nb, "cautionary"),
+                 paste0("High", nb, "Risk")))
+  out <- cldfReferenceMetrics(mk117(rect(0, 0, 1e4, 1e4)), raa)
+  expect_equal(out$referenceTier, c("Desirable", "Cautionary", "High Risk"))
+})

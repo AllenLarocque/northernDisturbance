@@ -252,7 +252,7 @@ assignTier <- function(dt, thresholds = registry("thresholds"),
 #'
 #' `referenceTier` is the area's `tierField` value mapped onto the tier names
 #' of `framework` in the thresholds registry, ignoring case and extra
-#' whitespace (so `"HIGH  RISK"` gives `"High Risk"`). The call stops on a
+#' whitespace, non-breaking spaces included (so `"HIGH  RISK"` gives `"High Risk"`). The call stops on a
 #' value that matches no tier, or a missing one, naming it and the area.
 #'
 #' @param total117 A polygon `SpatVector` in `ESRI:102002`: GNWT layer 117
@@ -297,7 +297,11 @@ cldfReferenceMetrics <- function(total117, raa114, unitField = "RAA",
   validateRegistry("thresholds", thresholds)
   allowed <- unique(thresholds$tier[thresholds$framework == framework])
   if (!length(allowed)) fail("no thresholds for framework ", framework)
-  norm <- function(x) tolower(gsub("[[:space:]]+", " ", trimws(x)))
+  # Non-breaking spaces (U+00A0) count as spaces; [[:space:]] misses them.
+  norm <- function(x) {
+    x <- gsub("[[:space:]\u00a0]+", " ", enc2utf8(x), perl = TRUE)
+    tolower(trimws(x))
+  }
   stat <- as.character(raa114[[tierField, drop = TRUE]])
   if (anyNA(stat)) {
     fail("missing ", tierField, " for units: ", idList(un[is.na(stat)]))
@@ -324,9 +328,12 @@ cldfReferenceMetrics <- function(total117, raa114, unitField = "RAA",
     u <- u[, "unit"]
     if (nrow(t) > 0L) {
       z <- terra::aggregate(t[, 0])
-      z$type <- "total117"
-      p <- terra::intersect(z, u)
-      if (nrow(p) > 0L) {
+      # Rows of empty geometry only aggregate to nothing: no area.
+      p <- if (nrow(z) > 0L) {
+        z$type <- "total117"
+        terra::intersect(z, u)
+      }
+      if (!is.null(p) && nrow(p) > 0L) {
         a <- terra::expanse(p, unit = "m", transform = FALSE) / 1e6
         s <- tapply(a, p$unit, sum)
         km2[names(s)] <- as.double(s)
