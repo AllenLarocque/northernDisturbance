@@ -1,5 +1,6 @@
 # Written by hand (roxygen is not run in CI); keep in step with @export tags.
 export(addFeatures)
+export(arcgisDownloadOnce)
 export(arcgisFetch)
 export(arcgisLayer)
 export(featureColumns)

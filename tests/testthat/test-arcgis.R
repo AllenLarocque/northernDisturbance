@@ -27,8 +27,10 @@ fakeFetch <- function(count, served = count, maxRecordCount = 1000,
     env$calls[[length(env$calls) + 1L]] <- c(list(url = url), query)
     if (identical(url, fakeLayerUrl)) {
       stopifnot(identical(query$f, "json"))
-      return(sprintf('{"name":"x","objectIdField":"OBJECTID","maxRecordCount":%d}',
-                     maxRecordCount))
+      return(sprintf(paste0(
+        '{"name":"x","objectIdField":"OBJECTID","maxRecordCount":%d,"fields":[',
+        '{"name":"OBJECTID","type":"esriFieldTypeOID"},',
+        '{"name":"NAME","type":"esriFieldTypeString"}]}'), maxRecordCount))
     }
     stopifnot(identical(url, paste0(fakeLayerUrl, "/query")))
     if (identical(query$returnCountOnly, "true")) {
@@ -47,9 +49,9 @@ pageCalls <- function(env) {
   Filter(function(q) identical(q$f, "geojson"), env$calls)
 }
 
-test_that("getSourceLayer returns a local fixture without network access", {
+test_that("getSourceLayer returns a local fixture, in ESRI:102002, without network", {
   fixture <- withr::local_tempfile(fileext = ".gpkg")
-  v <- terra::vect(cbind(c(0, 1000), c(0, 1000)), crs = "ESRI:102002",
+  v <- terra::vect(cbind(c(-115, -114), c(62, 63)), crs = "EPSG:4326",
                    atts = data.frame(id = 1:2))
   terra::writeVector(v, fixture)
   src <- registry("sources")[sourceKey == "cldfRAA"]
@@ -62,6 +64,7 @@ test_that("getSourceLayer returns a local fixture without network access", {
   out <- getSourceLayer("cldfRAA", tempdir(), overrides = list(sources = src))
   expect_s4_class(out, "SpatVector")
   expect_equal(nrow(out), 2L)
+  expect_true(terra::same.crs(out, "ESRI:102002"))
   expect_false(fetchCalled)
 })
 
@@ -217,5 +220,160 @@ test_that("a failing fetch is called once, not re-run by the error handler", {
   }
   expect_error(arcgisLayer(fakeLayerUrl, tempfile(fileext = ".gpkg"), fetch = fetch),
                "HTTP 504")
+  expect_identical(n, 1L)
+})
+
+# A fetch serving `pages` (GeoJSON texts, one feature each) with metadata `fields`.
+onePerPageFetch <- function(pages, fields) {
+  function(url, query) {
+    if (identical(url, fakeLayerUrl)) {
+      return(paste0('{"objectIdField":"OBJECTID","maxRecordCount":1,"fields":',
+                    fields, "}"))
+    }
+    if (identical(query$returnCountOnly, "true")) {
+      return(sprintf('{"count":%d}', length(pages)))
+    }
+    pages[as.integer(query$resultOffset) + 1L]
+  }
+}
+
+pointPage <- function(id, props) {
+  sprintf(paste0('{"type":"FeatureCollection","features":[{"type":"Feature",',
+                 '"geometry":{"type":"Point","coordinates":[-115,62]},',
+                 '"properties":{"OBJECTID":%d,%s}}]}'), id, props)
+}
+
+test_that("an integer field null on page 1 stays integer (type from metadata)", {
+  fetch <- onePerPageFetch(
+    c(pointPage(1, '"YEAR":null'), pointPage(2, '"YEAR":2015')),
+    paste0('[{"name":"OBJECTID","type":"esriFieldTypeOID"},',
+           '{"name":"YEAR","type":"esriFieldTypeInteger"}]'))
+  dest <- withr::local_tempfile(fileext = ".gpkg")
+  arcgisLayer(fakeLayerUrl, dest, fetch = fetch)
+  v <- terra::vect(dest)
+  v <- v[order(v$OBJECTID), ]
+  expect_type(v$YEAR, "integer")
+  expect_identical(v$YEAR, c(NA, 2015L))
+})
+
+test_that("a date field mixing null, text and epoch ms is numeric epoch ms", {
+  fetch <- onePerPageFetch(
+    c(pointPage(1, '"D":null'), pointPage(2, '"D":"2019-01-02T00:00:00Z"'),
+      pointPage(3, '"D":1546387200000')),
+    paste0('[{"name":"OBJECTID","type":"esriFieldTypeOID"},',
+           '{"name":"D","type":"esriFieldTypeDate"}]'))
+  dest <- withr::local_tempfile(fileext = ".gpkg")
+  arcgisLayer(fakeLayerUrl, dest, fetch = fetch)
+  v <- terra::vect(dest)
+  v <- v[order(v$OBJECTID), ]
+  expect_type(v$D, "double")
+  expect_equal(v$D, c(NA, 1546387200000, 1546387200000))
+})
+
+test_that("a field missing from the metadata ignores pages where it is all NA", {
+  fetch <- onePerPageFetch(
+    c(pointPage(1, '"X":null'), pointPage(2, '"X":7')),
+    '[{"name":"OBJECTID","type":"esriFieldTypeOID"}]')
+  dest <- withr::local_tempfile(fileext = ".gpkg")
+  arcgisLayer(fakeLayerUrl, dest, fetch = fetch)
+  v <- terra::vect(dest)
+  v <- v[order(v$OBJECTID), ]
+  expect_identical(v$X, c(NA, 7L))
+})
+
+test_that("a value that does not fit the metadata type stops", {
+  fetch <- onePerPageFetch(
+    c(pointPage(1, '"YEAR":2015'), pointPage(2, '"YEAR":2015.5')),
+    paste0('[{"name":"OBJECTID","type":"esriFieldTypeOID"},',
+           '{"name":"YEAR","type":"esriFieldTypeInteger"}]'))
+  expect_error(arcgisLayer(fakeLayerUrl, tempfile(fileext = ".gpkg"), fetch = fetch),
+               "YEAR.*cannot be read as integer")
+})
+
+test_that("the object-ID field is always requested, so repeated pages are caught", {
+  # A broken server that ignores resultOffset (every page is the first) and
+  # returns only the requested fields.
+  requested <- character(0)
+  fetch <- function(url, query) {
+    if (identical(url, fakeLayerUrl)) {
+      return('{"objectIdField":"OBJECTID","maxRecordCount":2}')
+    }
+    if (identical(query$returnCountOnly, "true")) return('{"count":4}')
+    requested <<- c(requested, query$outFields)
+    fields <- strsplit(query$outFields, ",")[[1]]
+    feats <- vapply(1:2, function(i) {
+      props <- c(OBJECTID = sprintf('"OBJECTID":%d', i),
+                 RAA = sprintf('"RAA":"Area %d"', i))[fields]
+      sprintf(paste0('{"type":"Feature","geometry":{"type":"Point",',
+                     '"coordinates":[-115,62]},"properties":{%s}}'),
+              paste(props, collapse = ","))
+    }, character(1))
+    paste0('{"type":"FeatureCollection","features":[', paste(feats, collapse = ","), "]}")
+  }
+  dest <- withr::local_tempfile(fileext = ".gpkg")
+  expect_error(arcgisLayer(fakeLayerUrl, dest, outFields = "RAA", fetch = fetch),
+               "duplicate OBJECTID")
+  expect_true(all(requested == "RAA,OBJECTID"))
+  expect_false(file.exists(dest))
+})
+
+test_that("pageSize larger than maxRecordCount is refused", {
+  expect_error(arcgisLayer(fakeLayerUrl, tempfile(fileext = ".gpkg"), pageSize = 5,
+                           fetch = fakeFetch(5, maxRecordCount = 2)),
+               "larger than the layer's maxRecordCount 2")
+})
+
+test_that("arcgisFetch refuses NULL, NA or multi-value query entries", {
+  expect_error(arcgisFetch("https://example.invalid", list(f = "json", where = NULL)),
+               "single non-NA values: where")
+  expect_error(arcgisFetch("https://example.invalid", list(f = c("a", "b"))),
+               "single non-NA values: f")
+  expect_error(arcgisFetch("https://example.invalid", list(f = NA)),
+               "single non-NA values: f")
+  expect_identical(arcgisQueryUrl("https://x", list(where = "1=1", f = "json")),
+                   "https://x?where=1%3D1&f=json")
+})
+
+okResponse <- function(body) list(status_code = 200L, content = charToRaw(body))
+
+test_that("arcgisFetch retries 5xx and connection errors, then succeeds", {
+  n <- 0L
+  local_mocked_bindings(arcgisRequest = function(url, timeout) {
+    n <<- n + 1L
+    switch(n,
+           list(status_code = 504L, content = raw(0)),
+           stop("Timeout was reached"),
+           okResponse('{"count":3}'))
+  })
+  expect_identical(arcgisFetch("https://x", list(f = "json"), backoff = 0),
+                   '{"count":3}')
+  expect_identical(n, 3L)
+})
+
+test_that("arcgisFetch gives up after its retries", {
+  n <- 0L
+  local_mocked_bindings(arcgisRequest = function(url, timeout) {
+    n <<- n + 1L
+    list(status_code = 503L, content = raw(0))
+  })
+  expect_error(arcgisFetch("https://x", backoff = 0, retries = 3),
+               "HTTP 503.*after 4 attempts")
+  expect_identical(n, 4L)
+})
+
+test_that("arcgisFetch does not retry a 4xx or an error body", {
+  n <- 0L
+  local_mocked_bindings(arcgisRequest = function(url, timeout) {
+    n <<- n + 1L
+    list(status_code = 404L, content = raw(0))
+  })
+  expect_error(arcgisFetch("https://x", backoff = 0), "HTTP 404")
+  expect_identical(n, 1L)
+  n <- 0L
+  local_mocked_bindings(arcgisRequest = function(url, timeout) {
+    n <<- n + 1L
+    okResponse('{"error":{"code":500,"message":"server"}}')
+  })
+  expect_error(arcgisFetch("https://x", backoff = 0), "ArcGIS error 500")
   expect_identical(n, 1L)
 })

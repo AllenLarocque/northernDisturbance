@@ -13,7 +13,16 @@
 #' `resultRecordCount`, `orderByFields=<objectIdField>`, `outSR=4326` and
 #' `f=geojson`. GeoJSON without a `crs` member is WGS 84 longitude/latitude
 #' (RFC 7946); each page is read with [terra::vect()], the pages are combined,
-#' and the result is projected to `crs`.
+#' and the result is projected to `crs`. The object-ID field is always
+#' requested, so duplicate features across pages are detected.
+#'
+#' Column types come from the layer metadata's `fields`, not from what GDAL
+#' guesses page by page: integer for `esriFieldTypeOID`, `SmallInteger` and
+#' `Integer`; numeric for `Double` and `Single`; character for `String`,
+#' `GUID` and `GlobalID`; and numeric milliseconds since 1970-01-01 UTC for
+#' `Date` (the form ArcGIS sends). A column missing from the metadata takes
+#' the widest type found on the pages (logical < integer < numeric <
+#' character), ignoring pages where it is all `NA`.
 #'
 #' @param url The layer URL, ending in the layer number (no `/query`).
 #' @param destfile Path of the GeoPackage to write. Its layer is named after
@@ -22,7 +31,8 @@
 #' @param outFields Fields to return, comma-separated, or `"*"`.
 #' @param crs CRS of the output.
 #' @param pageSize Features per request. `NULL` uses the layer's
-#'   `maxRecordCount`.
+#'   `maxRecordCount`; a larger value is refused (the server would cut pages
+#'   short).
 #' @param fetch A function `fetch(url, query)` returning the response body as
 #'   text, where `query` is a named list of query parameters; see
 #'   [arcgisFetch()]. Replaceable for tests.
@@ -38,14 +48,21 @@ arcgisLayer <- function(url, destfile, where = "1=1", outFields = "*",
 
   meta <- arcgisCheckBody(fetch(url, list(f = "json")))
   oid <- if (is.null(meta$objectIdField)) "OBJECTID" else meta$objectIdField
+  maxRecords <- meta$maxRecordCount
   if (is.null(pageSize)) {
-    pageSize <- meta$maxRecordCount
+    pageSize <- maxRecords
     if (is.null(pageSize)) fail("layer metadata has no maxRecordCount; give pageSize")
   }
-  pageSize <- as.integer(pageSize)
+  pageSize <- suppressWarnings(as.integer(pageSize))
   if (length(pageSize) != 1L || is.na(pageSize) || pageSize < 1L) {
     fail("pageSize must be a positive integer")
   }
+  if (!is.null(maxRecords) && pageSize > maxRecords) {
+    fail("pageSize ", pageSize, " is larger than the layer's maxRecordCount ",
+         maxRecords)
+  }
+  outFields <- withObjectIdField(outFields, oid)
+  fieldTypes <- esriFieldTypes(meta$fields)
 
   queryUrl <- paste0(url, "/query")
   count <- arcgisCheckBody(fetch(queryUrl, list(where = where, returnCountOnly = "true",
@@ -62,13 +79,20 @@ arcgisLayer <- function(url, destfile, where = "1=1", outFields = "*",
     txt <- fetch(queryUrl, list(
       where = where, outFields = outFields, orderByFields = oid,
       resultOffset = as.character(off), resultRecordCount = as.character(pageSize),
+      # TODO: outSR = 4326 makes the server project from its native CRS
+      # (ESRI:102002 for GNWT) and terra project back. If the two apply
+      # different NAD83-WGS84 transformations, features shift by up to a few
+      # metres. Requesting the native CRS avoids the round trip; check it
+      # against the live server (down with HTTP 504 since 2026-12-10).
       returnGeometry = "true", outSR = "4326", f = "geojson"))
     arcgisCheckBody(txt)
     pageFile <- file.path(pageDir, paste0("page", off, ".geojson"))
     writeLines(txt, pageFile, useBytes = TRUE)
-    terra::vect(pageFile)
+    # DATE_AS_STRING: keep GDAL from guessing dates from text; types are set
+    # from the layer metadata in combinePages().
+    terra::vect(pageFile, opts = "DATE_AS_STRING=YES")
   })
-  v <- combinePages(pages)
+  v <- combinePages(pages, fieldTypes)
   if (nrow(v) != count) {
     fail("expected ", count, " features, got ", nrow(v))
   }
@@ -80,35 +104,95 @@ arcgisLayer <- function(url, destfile, where = "1=1", outFields = "*",
   invisible(destfile)
 }
 
+# outFields with the object-ID field added when it is not "*" and lacks it.
+withObjectIdField <- function(outFields, oid) {
+  stopifnot(is.character(outFields), length(outFields) == 1L)
+  f <- trimws(strsplit(outFields, ",", fixed = TRUE)[[1]])
+  if ("*" %in% f || oid %in% f) return(outFields)
+  paste(c(f[nzchar(f)], oid), collapse = ",")
+}
+
+# Named character vector: field name to R class, from the layer metadata's
+# `fields`. Field types without a mapping are left out.
+esriFieldTypes <- function(fields) {
+  map <- c(esriFieldTypeOID = "integer", esriFieldTypeSmallInteger = "integer",
+           esriFieldTypeInteger = "integer", esriFieldTypeDouble = "numeric",
+           esriFieldTypeSingle = "numeric", esriFieldTypeString = "character",
+           esriFieldTypeGUID = "character", esriFieldTypeGlobalID = "character",
+           esriFieldTypeDate = "date")
+  if (!length(fields)) return(character(0))
+  nm <- vapply(fields, function(f) as.character(f$name %||% NA), character(1))
+  ty <- vapply(fields, function(f) as.character(f$type %||% NA), character(1))
+  keep <- !is.na(nm) & ty %in% names(map)
+  stats::setNames(unname(map[ty[keep]]), nm[keep])
+}
+
+`%||%` <- function(a, b) if (is.null(a)) b else a
+
 #' Fetch an ArcGIS REST response
 #'
-#' The default `fetch` of [arcgisLayer()]: a GET request with a timeout. It
-#' stops on a failed request, an HTTP status other than 200, or a body with a
-#' top-level `"error"` (ArcGIS reports errors that way with HTTP 200).
+#' The default `fetch` of [arcgisLayer()]: a GET request with a timeout. A
+#' request that fails with HTTP 5xx, a timeout or a connection error is
+#' retried up to `retries` times, waiting `backoff`, `2 * backoff`,
+#' `4 * backoff`, ... seconds. It stops without retrying on any other status
+#' than 200 (such as 4xx) or a body with a top-level `"error"` (ArcGIS reports
+#' errors that way with HTTP 200).
 #'
 #' @param url Request URL, without a query string.
-#' @param query Named list of query parameters (URL-encoded here).
-#' @param timeout Seconds allowed for the whole request.
+#' @param query Named list of query parameters, each a single non-`NA` value
+#'   (URL-encoded here).
+#' @param timeout Seconds allowed for each attempt.
+#' @param retries Retries after the first attempt.
+#' @param backoff Seconds before the first retry; doubled for each next one.
 #' @return The response body as a UTF-8 string.
 #' @export
-arcgisFetch <- function(url, query = list(), timeout = 300) {
-  if (length(query)) {
-    url <- paste0(url, "?", paste0(names(query), "=",
-                                   curl::curl_escape(as.character(unlist(query))),
-                                   collapse = "&"))
+arcgisFetch <- function(url, query = list(), timeout = 300, retries = 3,
+                        backoff = 1) {
+  url <- arcgisQueryUrl(url, query)
+  attempt <- 0L
+  repeat {
+    res <- tryCatch(arcgisRequest(url, timeout), error = function(e) e)
+    retryable <- if (inherits(res, "error")) TRUE else res$status_code >= 500L
+    if (!retryable || attempt >= retries) break
+    Sys.sleep(backoff * 2^attempt)
+    attempt <- attempt + 1L
   }
-  h <- curl::new_handle(timeout = timeout, connecttimeout = 60, failonerror = FALSE)
-  res <- tryCatch(curl::curl_fetch_memory(url, handle = h), error = function(e) {
-    stop("arcgisFetch: request failed: ", conditionMessage(e), " (", url, ")",
-         call. = FALSE)
-  })
+  tries <- if (attempt) paste0(", after ", attempt + 1L, " attempts") else ""
+  if (inherits(res, "error")) {
+    stop("arcgisFetch: request failed: ", conditionMessage(res), " (", url, tries,
+         ")", call. = FALSE)
+  }
   if (res$status_code != 200L) {
-    stop("arcgisFetch: HTTP ", res$status_code, " (", url, ")", call. = FALSE)
+    stop("arcgisFetch: HTTP ", res$status_code, " (", url, tries, ")", call. = FALSE)
   }
   txt <- rawToChar(res$content)
   Encoding(txt) <- "UTF-8"
   arcgisCheckBody(txt)
   txt
+}
+
+# url with query appended. Each query entry must be one non-NA value.
+arcgisQueryUrl <- function(url, query) {
+  if (!length(query)) return(url)
+  if (!is.list(query) || is.null(names(query)) || any(!nzchar(names(query)))) {
+    stop("arcgisFetch: query must be a named list", call. = FALSE)
+  }
+  bad <- !vapply(query, function(x) {
+    is.atomic(x) && length(x) == 1L && !is.na(x)
+  }, logical(1))
+  if (any(bad)) {
+    stop("arcgisFetch: query entries must be single non-NA values: ",
+         paste(names(query)[bad], collapse = ", "), call. = FALSE)
+  }
+  vals <- vapply(query, as.character, character(1))
+  paste0(url, "?", paste0(names(query), "=", curl::curl_escape(vals),
+                          collapse = "&"))
+}
+
+# One GET request: list with status_code and content, or a curl error.
+arcgisRequest <- function(url, timeout) {
+  h <- curl::new_handle(timeout = timeout, connecttimeout = 60, failonerror = FALSE)
+  curl::curl_fetch_memory(url, handle = h)
 }
 
 # Stops if txt is not JSON or has a top-level "error"; returns the parsed body.
@@ -129,31 +213,37 @@ arcgisCheckBody <- function(txt) {
 
 # rbind for pages read separately. terra's rbind keeps the first page's column
 # types and silently coerces the rest (2.5 into an integer column becomes 2), and
-# GDAL infers types page by page, so a column can be integer on one page and
-# real or text on another. Each column is widened to the widest type among the
-# pages (logical < integer < numeric < character); other mixes stop.
-combinePages <- function(pages) {
+# GDAL guesses types page by page (an all-null column is character, a date-like
+# string is POSIXct). Each column is therefore set to its type from the layer
+# metadata (`fieldTypes`, see esriFieldTypes()); a column not in the metadata
+# takes the widest type of its non-NA pages (logical < integer < numeric <
+# character). A value that would be lost in conversion stops.
+combinePages <- function(pages, fieldTypes = character(0)) {
   atts <- lapply(pages, function(p) terra::as.data.frame(p))
   cols <- unique(unlist(lapply(atts, names)))
-  order <- c("logical", "integer", "numeric", "character")
+  ladder <- c("logical", "integer", "numeric", "character")
   for (nm in cols) {
-    cls <- unique(unlist(lapply(atts, function(a) {
-      if (nm %in% names(a)) class(a[[nm]])[1] else NULL
-    })))
-    if (length(cls) > 1L) {
-      if (!all(cls %in% order)) {
+    to <- fieldTypes[nm]
+    if (is.na(to)) {
+      cls <- unique(unlist(lapply(atts, function(a) {
+        if (nm %in% names(a) && !all(is.na(a[[nm]]))) class(a[[nm]])[1] else NULL
+      })))
+      if (!length(cls)) cls <- "logical"
+      if (!all(cls %in% ladder)) {
         stop("arcgisLayer: column ", nm, " has incompatible types across pages: ",
              paste(cls, collapse = ", "), call. = FALSE)
       }
-      to <- order[max(match(cls, order))]
-      atts <- lapply(atts, function(a) {
-        if (nm %in% names(a)) a[[nm]] <- match.fun(paste0("as.", to))(a[[nm]])
-        a
-      })
+      to <- ladder[max(match(cls, ladder))]
     }
+    atts <- lapply(atts, function(a) {
+      if (nm %in% names(a)) a[[nm]] <- asFieldType(a[[nm]], to, nm)
+      a
+    })
   }
   atts <- lapply(atts, function(a) {
-    for (nm in setdiff(cols, names(a))) a[[nm]] <- rep(NA, nrow(a))
+    for (nm in setdiff(cols, names(a))) {
+      a[[nm]] <- asFieldType(rep(NA, nrow(a)), fieldTypes[nm] %|NA|% "logical", nm)
+    }
     a[cols]
   })
   geoms <- lapply(pages, function(p) {
@@ -163,6 +253,39 @@ combinePages <- function(pages) {
   v <- do.call(rbind, geoms)
   if (length(cols)) terra::values(v) <- do.call(rbind, atts)
   v
+}
+
+`%|NA|%` <- function(a, b) if (is.na(a)) b else unname(a)
+
+# Converts column x to `to` ("logical", "integer", "numeric", "character" or
+# "date" = numeric ms since 1970-01-01 UTC). Stops if a non-NA value would
+# become NA or change.
+asFieldType <- function(x, to, nm) {
+  out <- if (all(is.na(x))) {
+    switch(to, logical = rep(NA, length(x)), integer = rep(NA_integer_, length(x)),
+           character = rep(NA_character_, length(x)), rep(NA_real_, length(x)))
+  } else if (to == "date") {
+    if (inherits(x, "POSIXt") || inherits(x, "Date")) {
+      as.numeric(as.POSIXct(x, tz = "UTC")) * 1000
+    } else if (is.character(x)) {
+      iso <- sub("Z$", "", sub("T", " ", x, fixed = TRUE))
+      as.numeric(as.POSIXct(iso, tz = "UTC", optional = TRUE)) * 1000
+    } else {
+      suppressWarnings(as.numeric(x))
+    }
+  } else if (inherits(x, "POSIXt") || inherits(x, "Date")) {
+    NULL  # a date-like value for a non-date field: stop below
+  } else {
+    suppressWarnings(switch(to, logical = as.logical(x), integer = as.integer(x),
+                            numeric = as.numeric(x), character = as.character(x)))
+  }
+  lost <- is.null(out) || any(is.na(out) & !is.na(x)) ||
+    (to == "integer" && is.numeric(x) && any(out != x, na.rm = TRUE))
+  if (lost) {
+    stop("arcgisLayer: column ", nm, " (", class(x)[1], ") cannot be read as ", to,
+         call. = FALSE)
+  }
+  out
 }
 
 # Writes v to destfile through a temporary file in the same folder, then
@@ -189,7 +312,8 @@ writeVectorAtomic <- function(v, destfile) {
 #'
 #' The one way modules get a source layer. Looks `sourceKey` up in the
 #' `sources` registry (with `overrides$sources`). If its `url` is an existing
-#' local file (such as a test fixture), that file is read. Otherwise the layer
+#' local file (such as a test fixture), that file is read and projected to
+#' `ESRI:102002`, like a downloaded layer. Otherwise the layer
 #' is downloaded by [reproducible::prepInputs()] with [arcgisLayer()] as its
 #' download function, to `<sourceKey>.gpkg` in `destinationPath`; prepInputs
 #' records the file in `CHECKSUMS.txt` and reuses it while it matches. A
@@ -212,7 +336,7 @@ getSourceLayer <- function(sourceKey, destinationPath, overrides = NULL) {
          paste(src$sourceKey, collapse = ", "), call. = FALSE)
   }
   layerUrl <- row$url
-  if (file.exists(layerUrl)) return(terra::vect(layerUrl))
+  if (file.exists(layerUrl)) return(terra::project(terra::vect(layerUrl), "ESRI:102002"))
 
   # The dlFun contract of reproducible (checked against 3.2.1.9095):
   # - a quoted dlFun is evaluated with `targetFile` and `destinationPath`
@@ -225,17 +349,32 @@ getSourceLayer <- function(sourceKey, destinationPath, overrides = NULL) {
   # - on error it re-evaluates the call in other frames and retries the
   #   download; arcgisDownloadOnce() makes those re-runs repeat the first
   #   error instead of downloading again.
+  # The head is `northernDisturbance::` so the call resolves in any frame.
+  # Not `:::` (an R CMD check NOTE), and not the function object itself:
+  # reproducible's call handling fails on a non-name head ("'match' requires
+  # vector arguments"), even on success.
   state <- new.env(parent = emptyenv())
-  dl <- bquote(northernDisturbance:::arcgisDownloadOnce(
+  dl <- bquote(northernDisturbance::arcgisDownloadOnce(
     .(state), .(layerUrl), file.path(destinationPath, targetFile)))
   reproducible::prepInputs(url = layerUrl, targetFile = paste0(sourceKey, ".gpkg"),
                            destinationPath = destinationPath, dlFun = dl,
                            fun = quote(terra::vect(targetFile)))
 }
 
-# arcgisLayer(url, destfile), at most once per `state`: after an error, later
-# calls with the same state repeat that error without a request. destfile is
-# not evaluated on a repeat.
+#' Download a layer at most once (internal)
+#'
+#' The download function [getSourceLayer()] gives to
+#' [reproducible::prepInputs()]: [arcgisLayer()] at most once per `state`.
+#' After an error, later calls with the same state repeat that error without
+#' a request, and `destfile` is not evaluated. Exported only so the quoted
+#' call can name it with `::`.
+#'
+#' @param state An environment, one per download.
+#' @param url Layer URL.
+#' @param destfile GeoPackage path.
+#' @return `destfile`, invisibly.
+#' @keywords internal
+#' @export
 arcgisDownloadOnce <- function(state, url, destfile) {
   if (!is.null(state$error)) stop(state$error)
   tryCatch(arcgisLayer(url, destfile), error = function(e) {
