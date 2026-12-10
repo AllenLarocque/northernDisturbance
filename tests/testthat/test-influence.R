@@ -1,0 +1,214 @@
+# Small in-memory fixtures in ESRI:102002; no network.
+crs <- "ESRI:102002"
+sq <- function(x0, y0 = 0, s = 500) {
+  sprintf("POLYGON ((%s %s, %s %s, %s %s, %s %s, %s %s))", x0, y0, x0 + s, y0,
+          x0 + s, y0 + s, x0, y0 + s, x0, y0)
+}
+# A disturbanceFeatures object from WKT and attribute columns.
+feats <- function(wkt, type, status = "active", x = newFeatures(), ...) {
+  n <- length(wkt)
+  id <- paste0("f", nrow(x$attr) + seq_len(n))
+  attr <- data.frame(featureID = id, type = type,
+                     status = rep(status, length.out = n), ...)
+  g <- terra::vect(wkt, crs = crs)
+  g$featureID <- id
+  addFeatures(x, attr, g)
+}
+ov <- function(featureID, zoiM, priority = NA_real_, framework = "bathurstCLDF",
+               variant = "plan") {
+  data.frame(featureID = featureID, framework = framework, variant = variant,
+             zoiM = zoiM, priority = priority, source = NA_character_,
+             evidence = "test")
+}
+area <- function(v) sum(terra::expanse(v, unit = "m", transform = FALSE))
+bi <- function(x, overrides = NULL, ...) {
+  buildInfluence(x, overrides = overrides, framework = "bathurstCLDF",
+                 variant = "plan", ...)
+}
+q <- 30L # buildInfluence default quadsegs
+
+test_that("featuresAtYear keeps features on the landscape in the year", {
+  x <- feats(c(sq(0), sq(1000), sq(2000), sq(3000), sq(4000)),
+             type = "settlement",
+             yearOn = c(2020L, 2000L, 2000L, NA, 2019L),
+             yearOff = c(NA, 2018L, 2021L, NA, 2019L))
+  out <- featuresAtYear(x, 2019)
+  expect_s3_class(out, "disturbanceFeatures")
+  expect_setequal(out$attr$featureID, c("f3", "f4"))
+  expect_setequal(out$polygons$featureID, c("f3", "f4"))
+  expect_error(featuresAtYear(x, 2019.5), "whole year")
+  expect_error(featuresAtYear(x, c(2019, 2020)), "whole year")
+})
+
+test_that("overlapping zones: total is the union; overlap goes to the lower priority", {
+  # settlement (priority 1, 15 km) and mineActive (priority 2, 14 km), 20 km apart.
+  x <- feats(c(sq(0), sq(20000)), type = c("settlement", "mineActive"))
+  out <- bi(x)
+  expect_identical(names(out), c("type", "priority", "zoiUsedM", "area_m2"))
+  expect_identical(out$type, c("settlement", "mineActive"))
+  expect_equal(out$priority, c(1, 2))
+  expect_equal(out$zoiUsedM, c(15000, 14000))
+  expect_true(terra::same.crs(out, crs))
+  b1 <- terra::buffer(terra::vect(sq(0), crs = crs), 15000, quadsegs = q)
+  b2 <- terra::buffer(terra::vect(sq(20000), crs = crs), 14000, quadsegs = q)
+  union <- terra::aggregate(rbind(b1, b2))
+  expect_equal(sum(out$area_m2), area(union), tolerance = 1e-6)
+  expect_equal(out$area_m2, terra::expanse(out, unit = "m", transform = FALSE))
+  # The whole settlement zone is kept; mineActive loses the overlap.
+  expect_equal(out$area_m2[1], area(b1), tolerance = 1e-6)
+  expect_equal(out$area_m2[2], area(terra::erase(b2, b1)), tolerance = 1e-6)
+  expect_lt(out$area_m2[2], area(b2))
+  # Disjoint across types.
+  expect_equal(area(terra::aggregate(out)), sum(out$area_m2), tolerance = 1e-6)
+})
+
+test_that("equal priorities are broken by type name", {
+  # industrial and culvert both have priority 16 and a 1 km zone.
+  x <- feats(c(sq(0), sq(1500)), type = c("industrial", "culvert"))
+  out <- bi(x)
+  expect_identical(out$type, c("culvert", "industrial"))
+  b <- terra::buffer(terra::vect(sq(1500), crs = crs), 1000, quadsegs = q)
+  expect_equal(out$area_m2[1], area(b), tolerance = 1e-6)
+})
+
+test_that("features of non-counting status contribute nothing", {
+  x <- feats(c(sq(0), sq(40000)), type = "settlement",
+             status = c("proposed", "active"))
+  out <- bi(x)
+  b <- terra::buffer(terra::vect(sq(40000), crs = crs), 15000, quadsegs = q)
+  expect_equal(sum(out$area_m2), area(b), tolerance = 1e-6)
+  only <- bi(queryFeatures(x, status = "proposed"))
+  expect_equal(nrow(only), 0)
+})
+
+test_that("a zone of 0 or NA contributes the footprint only, with no default buffer", {
+  x <- feats(sq(0), type = "settlement")
+  out <- bi(x, overrides = ov("f1", 0))
+  expect_equal(out$area_m2, 500 * 500)
+  expect_equal(out$zoiUsedM, 15000) # the rule's value, not the override's
+  rules <- registry("zoiRules", overrides = data.frame(
+    type = "settlement", framework = "bathurstCLDF", variant = "plan",
+    zoiM = NA_real_, zoiMaxM = NA_real_, priority = NA_real_,
+    countsStatus = "active", source = NA_character_, evidence = "test"))
+  out <- bi(x, rules = rules)
+  expect_equal(out$area_m2, 500 * 500)
+  expect_true(is.na(out$priority))
+})
+
+test_that("an override zone of 2000 m beats a rule of 5000 m", {
+  x <- feats(sq(0), type = "mineralExploration")
+  out <- bi(x, overrides = ov("f1", 2000))
+  b <- terra::buffer(terra::vect(sq(0), crs = crs), 2000, quadsegs = q)
+  expect_equal(out$area_m2, area(b), tolerance = 1e-6)
+  expect_equal(out$zoiUsedM, 5000)
+})
+
+test_that("an override for another framework or variant is ignored", {
+  x <- feats(sq(0), type = "mineralExploration")
+  o <- rbind(ov("f1", 0, framework = "otherFramework"),
+             ov("f1", 100, variant = "otherVariant"))
+  out <- bi(x, overrides = o)
+  b <- terra::buffer(terra::vect(sq(0), crs = crs), 5000, quadsegs = q)
+  expect_equal(out$area_m2, area(b), tolerance = 1e-6)
+})
+
+test_that("overrides of features not in x (filtered out by year) are ignored", {
+  x <- feats(c(sq(0), sq(1000)), type = "settlement", yearOn = c(2000L, 2030L))
+  o <- ov(c("f1", "f2"), c(0, 0))
+  out <- bi(featuresAtYear(x, 2019), overrides = o)
+  expect_equal(out$area_m2, 500 * 500)
+})
+
+test_that("lines are buffered by half their width, or half the type default", {
+  # highway: defaultWidthM 60.
+  line <- "LINESTRING (0 0, 1000 0)"
+  x <- feats(c(line, "LINESTRING (0 5000, 1000 5000)"), type = "highway",
+             widthM = c(20, NA))
+  out <- bi(x, overrides = ov(c("f1", "f2"), c(0, 0)))
+  l1 <- terra::vect(line, crs = crs)
+  l2 <- terra::vect("LINESTRING (0 5000, 1000 5000)", crs = crs)
+  expect_equal(out$area_m2, area(terra::buffer(l1, 10, quadsegs = q)) +
+                 area(terra::buffer(l2, 30, quadsegs = q)), tolerance = 1e-6)
+  # With a zone: the zone is the footprint buffered by the zone width.
+  out <- bi(feats(line, type = "highway", widthM = 20))
+  expect_equal(out$area_m2, area(terra::buffer(l1, 5010, quadsegs = q)),
+               tolerance = 1e-6)
+})
+
+test_that("points are buffered by half the type default width", {
+  x <- feats("POINT (0 0)", type = "highway")
+  out <- bi(x, overrides = ov("f1", 0))
+  expect_equal(out$area_m2, area(terra::buffer(terra::vect("POINT (0 0)", crs = crs),
+                                               30, quadsegs = q)), tolerance = 1e-6)
+})
+
+test_that("a line or point with no width and no type default stops, naming the type", {
+  x <- feats("LINESTRING (0 0, 1000 0)", type = "settlement")
+  expect_error(bi(x), "no width.*settlement")
+  x <- feats("POINT (0 0)", type = "camp")
+  expect_error(bi(x), "no width.*camp")
+  x <- feats("LINESTRING (0 0, 1000 0)", type = "settlement", widthM = 0)
+  expect_error(bi(x), "no width.*settlement")
+})
+
+test_that("lines, polygons and points are combined per type", {
+  x <- feats(sq(50000), type = "settlement")
+  x <- feats("LINESTRING (0 3000, 1000 3000)", type = "highway", x = x, widthM = 20)
+  x <- feats("POINT (0 0)", type = "highway", x = x)
+  out <- bi(x)
+  expect_setequal(out$type, c("settlement", "highway"))
+  expect_equal(nrow(out), 2)
+})
+
+test_that("a type wholly inside a higher-priority zone is dropped", {
+  x <- feats(c(sq(0), sq(0)), type = c("settlement", "mineActive"))
+  out <- bi(x)
+  expect_identical(out$type, "settlement")
+})
+
+test_that("an empty input gives a 0-row result with the columns and CRS", {
+  for (x in list(newFeatures(),
+                 feats(sq(0), type = "settlement", status = "removed"))) {
+    out <- bi(x)
+    expect_s4_class(out, "SpatVector")
+    expect_equal(nrow(out), 0)
+    expect_identical(names(out), c("type", "priority", "zoiUsedM", "area_m2"))
+    expect_true(terra::same.crs(out, crs))
+  }
+})
+
+test_that("geometry not in ESRI:102002 stops", {
+  x <- feats(sq(0), type = "settlement")
+  g <- x$polygons
+  terra::crs(g) <- "EPSG:3857"
+  x$polygons <- g
+  expect_error(bi(x), "ESRI:102002")
+})
+
+test_that("a non-NA override priority that differs from its type's stops", {
+  x <- feats(sq(0), type = "settlement")
+  expect_error(bi(x, overrides = ov("f1", 1000, priority = 5)),
+               "priority.*settlement")
+  out <- bi(x, overrides = ov("f1", 1000, priority = 1))
+  expect_equal(out$priority, 1)
+})
+
+test_that("a feature whose type has no rule stops, naming the types", {
+  x <- feats(c(sq(0), sq(1000)), type = c("trail", "forestry"))
+  expect_error(bi(x), "no zoiRules row.*(trail|forestry)")
+})
+
+test_that("a type with a zone but no priority stops", {
+  # ilcCodeSL: zoiM 500, priority NA.
+  x <- feats(sq(0), type = "ilcCodeSL")
+  expect_error(bi(x), "no priority.*ilcCodeSL")
+  out <- bi(x, overrides = ov("f1", 0))
+  expect_equal(out$area_m2, 500 * 500)
+})
+
+test_that("quadsegs is passed to the buffers", {
+  x <- feats(sq(0), type = "settlement")
+  coarse <- bi(x, quadsegs = 2L)
+  fine <- bi(x)
+  expect_lt(coarse$area_m2, fine$area_m2)
+})
