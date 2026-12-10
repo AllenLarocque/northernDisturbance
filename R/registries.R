@@ -155,7 +155,8 @@ keyString <- function(dt, keys) {
 #' @return `dt`, invisibly. Stops on columns that differ from
 #'   [registryColumns()] (names, order or class), a missing (`NA` or empty)
 #'   key value, a duplicate key, a row with neither `source` nor `evidence`
-#'   (an assumption must say so in `evidence`), and, for `zoiRules`, a
+#'   (an assumption must say so in `evidence`), for `sources`, an `adapter`
+#'   that is not `<function>:<argument>`, and, for `zoiRules`, a
 #'   negative `zoiM`, `zoiMaxM < zoiM`, or a `countsStatus` entry
 #'   (pipe-separated) that is empty or not in [statusLevels()].
 #' @export
@@ -190,6 +191,13 @@ validateRegistry <- function(name, dt) {
   if (any(bad)) {
     fail("rows with neither source nor evidence (label assumptions in evidence): ",
          idList(key[bad]))
+  }
+  if (name == "sources") {
+    # adapter is "<function>:<argument>" (see sourceAdapters()).
+    bad <- !is.na(dt$adapter) & !grepl(adapterPattern, dt$adapter)
+    if (any(bad)) {
+      fail("adapter must be <function>:<argument> (both R names): ", idList(key[bad]))
+    }
   }
   if (name == "zoiRules") {
     bad <- !is.na(dt$zoiM) & dt$zoiM < 0
