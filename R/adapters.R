@@ -9,8 +9,8 @@
 #'   as `"cldf"` or `"ilc"`.
 #' @param maps A typeMaps registry (see [registry()]).
 #' @return A character vector of disturbance types, one per label. Stops with
-#'   `"unmapped source labels: "` and every unmapped label (`NA` included) if
-#'   any label has no row.
+#'   `"unmapped source labels: "` and every unmapped label, quoted (`NA`
+#'   unquoted), if any label has no row.
 #' @export
 mapSourceTypes <- function(labels, sourceFamily, maps = registry("typeMaps")) {
   stopifnot(length(sourceFamily) == 1L)
@@ -21,7 +21,7 @@ mapSourceTypes <- function(labels, sourceFamily, maps = registry("typeMaps")) {
   hit <- match(labels, maps$sourceType[inFamily])
   if (anyNA(hit)) {
     stop("mapSourceTypes: unmapped source labels: ",
-         paste(unique(labels[is.na(hit)]), collapse = ", "),
+         paste(quoteLabels(unique(labels[is.na(hit)])), collapse = ", "),
          " (sourceFamily ", sourceFamily, "); add them to the typeMaps registry",
          call. = FALSE)
   }
@@ -45,8 +45,10 @@ mapSourceTypes <- function(labels, sourceFamily, maps = registry("typeMaps")) {
 #'   `source`.
 #' @return A list of `features` (a `disturbanceFeatures` object) and
 #'   `overrides` (a `data.table` that passes [validateOverrides()]). Stops on
-#'   missing fields, unmapped codes, an unknown season, or a type with no
-#'   rule. Warns when a type's rule has no priority (its overrides get `NA`).
+#'   missing fields, a missing or empty `OBJECTID`, unmapped codes, an unknown
+#'   season, a type with no rule, or a feature with a zone of influence but no
+#'   priority (see the check shared with [adaptILC()]). Warns on a missing
+#'   `T1_SEASON` (the feature's season stays `NA`).
 #' @export
 adaptCLDFFootprint <- function(v, maps = registry("typeMaps"),
                                rules = resolveZoiRules("bathurstCLDF", "plan"),
@@ -55,7 +57,13 @@ adaptCLDFFootprint <- function(v, maps = registry("typeMaps"),
   v <- checkLayer(v, "polygons", c("OBJECTID", "T1_FCODE", "T1_SEASON", "T1_ZOI"),
                   "adaptCLDFFootprint")
   d <- terra::values(v)
+  checkIDs(d$OBJECTID, "OBJECTID", "adaptCLDFFootprint")
   type <- mapSourceTypes(d$T1_FCODE, "cldf", maps)
+  if (anyNA(d$T1_SEASON)) {
+    warning("adaptCLDFFootprint: T1_SEASON is missing for OBJECTIDs: ",
+            idList(d$OBJECTID[is.na(d$T1_SEASON)]), "; their season is NA",
+            call. = FALSE)
+  }
   season <- c(A = "allYear", W = "winter")[d$T1_SEASON]
   bad <- !is.na(d$T1_SEASON) & is.na(season)
   if (any(bad)) {
@@ -68,11 +76,6 @@ adaptCLDFFootprint <- function(v, maps = registry("typeMaps"),
          call. = FALSE)
   }
   priority <- as.double(rules$priority[match(type, rules$type)])
-  noPriority <- unique(type[is.na(priority)])
-  if (length(noPriority)) {
-    warning("adaptCLDFFootprint: the rules give no priority for types: ",
-            idList(noPriority), "; their overrides have priority NA", call. = FALSE)
-  }
   id <- paste0(key, ":", d$OBJECTID)
   attr <- data.table::data.table(
     featureID = id, type = type, sourceType = as.character(d$T1_FCODE),
@@ -89,6 +92,7 @@ adaptCLDFFootprint <- function(v, maps = registry("typeMaps"),
                       "of type ", type, " (bathurstCLDF/", rules$variant[match(type, rules$type)], ")")
   )
   validateOverrides(overrides, features)
+  checkPriorities(features, overrides, rules, "adaptCLDFFootprint")
   list(features = features, overrides = overrides)
 }
 
@@ -113,17 +117,22 @@ adaptCLDFFootprint <- function(v, maps = registry("typeMaps"),
 #' @param sources A sources registry; the layer URL becomes the override
 #'   `source`.
 #' @param types A disturbanceTypes registry, for the class of code types.
+#' @param rules Resolved zone-of-influence rules (see [resolveZoiRules()]),
+#'   for the priority check.
 #' @return A list of `features` and `overrides` as for
 #'   [adaptCLDFFootprint()]. Overrides (framework `bathurstCLDF`, variant
 #'   `plan`) carry the line `ZOI` where it is not `NA`. Their `priority` is
 #'   always `NA`: the ILC `Priority` field is GNWT's own scale, so the
 #'   priority of the feature's type rule (App. B Table 3) applies instead.
-#'   Stops on missing fields, unmapped labels or codes, and on lines whose
-#'   `FCODE` and `DisturbanceType` give different types (naming their UIDs).
+#'   Stops on missing fields, a missing or empty `UID`, unmapped labels or
+#'   codes, lines whose `FCODE` and `DisturbanceType` give different types
+#'   (naming their UIDs), and features with a zone of influence but no
+#'   priority from either their override or their type's rule.
 #' @export
 adaptILC <- function(lines = NULL, areas = NULL, maps = registry("typeMaps"),
                      sources = registry("sources"),
-                     types = registry("disturbanceTypes")) {
+                     types = registry("disturbanceTypes"),
+                     rules = resolveZoiRules("bathurstCLDF", "plan")) {
   if (is.null(lines) && is.null(areas)) {
     stop("adaptILC: give at least one of lines and areas", call. = FALSE)
   }
@@ -134,6 +143,7 @@ adaptILC <- function(lines = NULL, areas = NULL, maps = registry("typeMaps"),
                                           "Priority", "LinearWidth_m", "YearOnLandscape",
                                           "YearOffOrChanged"), "adaptILC")
     d <- terra::values(lines)
+    checkIDs(d$UID, "UID", "adaptILC (lines)")
     type <- mapSourceTypes(d$DisturbanceType, "ilc", maps)
     code <- as.character(d$FCODE)
     coded <- !is.na(code) & nzchar(code)
@@ -168,6 +178,7 @@ adaptILC <- function(lines = NULL, areas = NULL, maps = registry("typeMaps"),
                                              "FootprintArea_Ha", "YearOnLandscape",
                                              "YearOffOrChanged"), "adaptILC")
     d <- terra::values(areas)
+    checkIDs(d$UID, "UID", "adaptILC (areas)")
     type <- mapSourceTypes(d$DisturbanceType, "ilc", maps)
     id <- paste0("ilcAreas:", d$UID)
     attr <- ilcAttr(d, id, type, "ilcAreas")
@@ -175,6 +186,7 @@ adaptILC <- function(lines = NULL, areas = NULL, maps = registry("typeMaps"),
     features <- addAdapted(attr, areas, id, features)
   }
   validateOverrides(overrides, features)
+  checkPriorities(features, overrides, rules, "adaptILC")
   list(features = features, overrides = overrides)
 }
 
@@ -217,21 +229,35 @@ sourceAdapters <- function(sourceKeys, sources = registry("sources")) {
 #'
 #' @param layers A named list of `SpatVector`s, named by source key.
 #' @param sources A sources registry.
+#' @param ... Further named arguments for the adapters (such as `maps` or
+#'   `rules`). Each adapter gets those among its own arguments; a name no
+#'   adapter takes is an error.
 #' @return A list of `features` (one `disturbanceFeatures` object) and
 #'   `overrides` (one `data.table`), both validated.
 #' @export
-runAdapters <- function(layers, sources = registry("sources")) {
+runAdapters <- function(layers, sources = registry("sources"), ...) {
+  dots <- list(...)
+  if (length(dots) && (is.null(names(dots)) || any(!nzchar(names(dots))))) {
+    stop("runAdapters: arguments in ... must be named", call. = FALSE)
+  }
   if (!is.list(layers) || is.null(names(layers)) || any(!nzchar(names(layers)))) {
     stop("runAdapters: layers must be a list named by sourceKey", call. = FALSE)
   }
   a <- sourceAdapters(names(layers), sources)
   features <- newFeatures()
   overrides <- emptyOverrides()
-  for (fn in unique(a$fun)) {
-    rows <- a[a$fun == fn]
-    f <- getExportedValue("northernDisturbance", fn)
+  funs <- lapply(stats::setNames(nm = unique(a$fun)), getExportedValue,
+                 ns = "northernDisturbance")
+  unused <- setdiff(names(dots), unlist(lapply(funs, function(f) names(formals(f)))))
+  if (length(unused)) {
+    stop("runAdapters: no adapter takes the arguments: ", idList(unused), call. = FALSE)
+  }
+  for (fn in names(funs)) {
+    f <- funs[[fn]]
+    rows <- a[a$fun == fn, , drop = FALSE]
     args <- stats::setNames(layers[rows$sourceKey], rows$arg)
-    out <- do.call(f, c(args, list(sources = sources)))
+    extra <- dots[names(dots) %in% names(formals(f))]
+    out <- do.call(f, c(args, list(sources = sources), extra))
     features <- combineFeatures(features, out$features)
     overrides <- rbind(overrides, out$overrides)
   }
@@ -315,6 +341,41 @@ defersToCode <- function(labels, codeType, maps, types) {
     ok[i] <- codeClass[i] %in% strsplit(classes[i], "|", fixed = TRUE)[[1]]
   }
   ok
+}
+
+# Stops on missing or empty feature IDs.
+checkIDs <- function(ids, field, caller) {
+  bad <- is.na(ids) | !nzchar(trimws(as.character(ids)))
+  if (any(bad)) {
+    stop(caller, ": ", field, " is missing or empty in rows: ", idList(which(bad)),
+         call. = FALSE)
+  }
+  invisible(ids)
+}
+
+# Stops when a feature has a zone of influence (> 0, from its override or its
+# type's rule) but no priority from either. An override's NA means "use the
+# rule".
+checkPriorities <- function(features, overrides, rules, caller) {
+  a <- features$attr
+  r <- match(a$type, rules$type)
+  o <- match(a$featureID, overrides$featureID)
+  ruleZoi <- pmax(rules$zoiM[r], rules$zoiMaxM[r], na.rm = TRUE)
+  zoi <- ifelse(is.na(overrides$zoiM[o]), ruleZoi, overrides$zoiM[o])
+  priority <- ifelse(is.na(overrides$priority[o]), rules$priority[r],
+                     overrides$priority[o])
+  bad <- !is.na(zoi) & zoi > 0 & is.na(priority)
+  if (any(bad)) {
+    stop(caller, ": features with a zone of influence but no priority (types ",
+         idList(unique(a$type[bad])), "; featureIDs ", idList(a$featureID[bad]),
+         "); give their type's zoiRules row a priority", call. = FALSE)
+  }
+  invisible(TRUE)
+}
+
+# Labels quoted for messages; NA stays unquoted.
+quoteLabels <- function(x) {
+  ifelse(is.na(x), "NA", encodeString(x, quote = "\""))
 }
 
 # The URL of a source, or its key if the registry has none.

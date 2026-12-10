@@ -160,7 +160,9 @@ keyString <- function(dt, keys) {
 #'   [registryColumns()] (names, order or class), a missing (`NA` or empty)
 #'   key value, a duplicate key, a row with neither `source` nor `evidence`
 #'   (an assumption must say so in `evidence`), for `sources`, an `adapter`
-#'   that is not `<function>:<argument>`, and, for `zoiRules`, a
+#'   that is not `<function>:<argument>` or is used by two sources, for
+#'   `typeMaps`, a `defersToCodeClass` that is not a class of the shipped
+#'   disturbanceTypes registry, and, for `zoiRules`, a
 #'   negative `zoiM`, `zoiMaxM < zoiM`, or a `countsStatus` entry
 #'   (pipe-separated) that is empty or not in [statusLevels()].
 #' @export
@@ -202,6 +204,21 @@ validateRegistry <- function(name, dt) {
     if (any(bad)) {
       fail("adapter must be <function>:<argument> (both R names): ", idList(key[bad]))
     }
+    dup <- !is.na(dt$adapter) & duplicated(dt$adapter)
+    if (any(dup)) {
+      fail("duplicate adapter (two sources would be passed as one argument): ",
+           idList(paste0(key[dup], " = ", dt$adapter[dup])))
+    }
+  }
+  if (name == "typeMaps" && any(!is.na(dt$defersToCodeClass))) {
+    # Checked against the shipped disturbanceTypes registry.
+    cls <- strsplit(dt$defersToCodeClass, "|", fixed = TRUE)
+    known <- registry("disturbanceTypes")$class
+    bad <- vapply(cls, function(x) !all(is.na(x)) && !all(x %in% known), logical(1))
+    if (any(bad)) {
+      fail("defersToCodeClass is not a disturbanceTypes class: ",
+           idList(paste0(key[bad], " = ", dt$defersToCodeClass[bad])))
+    }
   }
   if (name == "zoiRules") {
     bad <- !is.na(dt$zoiM) & dt$zoiM < 0
@@ -237,7 +254,10 @@ validateRegistry <- function(name, dt) {
 variantChain <- function(framework, variant, frameworks = registry("frameworks")) {
   stopifnot(length(framework) == 1L, length(variant) == 1L)
   validateRegistry("frameworks", frameworks)
-  fw <- frameworks[frameworks$framework == framework, , drop = FALSE]
+  # Logical index built outside `[`: inside `[.data.table`, `framework` would
+  # be the column, not this argument.
+  keep <- frameworks$framework == framework
+  fw <- frameworks[keep, , drop = FALSE]
   if (!variant %in% fw$variant) {
     stop("variantChain: unknown variant ", variant, " of framework ", framework,
          call. = FALSE)
@@ -278,7 +298,9 @@ resolveZoiRules <- function(framework, variant, rules = registry("zoiRules"),
   validateRegistry("zoiRules", rules)
   chain <- variantChain(framework, variant, frameworks = frameworks)
   r <- data.table::as.data.table(rules)
-  r <- r[r$framework == framework & r$variant %in% chain]
+  # Logical index built outside `[` (see variantChain()).
+  keep <- r$framework == framework & r$variant %in% chain
+  r <- r[keep]
   rank <- match(r$variant, chain)
   r <- r[order(r$type, rank)]
   r[!duplicated(r$type)]

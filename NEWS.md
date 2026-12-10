@@ -25,3 +25,11 @@
 * typeMaps gains `defersToCodeClass`: a label such as `Highway Bridge` on a
   line whose `FCODE` maps to a type of that class (`road`) takes the code's
   type; every other disagreement still stops `adaptILC()`.
+* Both adapters stop when a feature has a zone of influence but no priority
+  from its override or its type's rule, and on missing or empty feature IDs.
+  `runAdapters()` passes named `...` arguments to the adapters that take
+  them. `validateRegistry()` rejects duplicate adapters and unknown
+  `defersToCodeClass` values.
+* Fixed `resolveZoiRules()` and `variantChain()`: the framework filter inside
+  a data.table subset compared the column with itself, so rows of other
+  frameworks leaked in.

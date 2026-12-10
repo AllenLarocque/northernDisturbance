@@ -166,6 +166,29 @@ test_that("resolveZoiRules: the most specific variant wins per type", {
   expect_identical(nrow(res2), 3L)
 })
 
+test_that("resolveZoiRules and variantChain filter by framework (regression)", {
+  # Inside `[.data.table`, a bare `framework` is the column, so a filter
+  # written `r[r$framework == framework]` kept every framework.
+  fw <- chainFrameworks()
+  rules <- chainRules()
+  other <- data.table::data.table(
+    type = c("road", "only"), framework = "other", variant = c("c", "plan"),
+    zoiM = c(9999, 1), zoiMaxM = NA_real_, priority = c(9, 9),
+    countsStatus = "active|inactive", source = NA_character_, evidence = "test fixture"
+  )
+  otherFw <- chainFrameworks(c(plan = NA, c = "plan"))[, framework := "other"]
+  frameworks <- rbind(otherFw, fw)
+  expect_identical(variantChain("fw", "c", frameworks = frameworks), c("c", "b", "plan"))
+  expect_identical(variantChain("other", "c", frameworks = frameworks), c("c", "plan"))
+  res <- resolveZoiRules("fw", "c", rules = rbind(other, rules), frameworks = frameworks)
+  expect_setequal(res$type, c("road", "mine", "pad"))
+  expect_true(all(res$framework == "fw"))
+  expect_identical(res[type == "road"]$zoiM, 2000)
+  res2 <- resolveZoiRules("other", "c", rules = rbind(other, rules), frameworks = frameworks)
+  expect_setequal(res2$type, c("road", "only"))
+  expect_identical(res2[type == "road"]$zoiM, 9999)
+})
+
 test_that("resolveZoiRules on the shipped registry gives one row per type", {
   res <- resolveZoiRules("bathurstCLDF", "plan")
   expect_identical(anyDuplicated(res$type), 0L)
