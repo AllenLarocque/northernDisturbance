@@ -68,6 +68,15 @@ test_that("addFeatures routes a line and a polygon to the right sets", {
   expect_true(terra::same.crs(x$polygons, "ESRI:102002"))
 })
 
+test_that("addFeatures routes a point to the points set", {
+  g <- terra::vect("POINT (10 10)", crs = "ESRI:102002")
+  g$featureID <- "src:3"
+  x <- addFeatures(newFeatures(), featAttr("src:3"), g)
+  expect_identical(x$points$featureID, "src:3")
+  expect_equal(nrow(x$lines), 0)
+  expect_equal(nrow(x$polygons), 0)
+})
+
 test_that("addFeatures does not modify its input", {
   x <- addFeatures(newFeatures(), featAttr("src:1"), lineGeom("src:1"))
   y <- addFeatures(x, featAttr("src:2"), polyGeom("src:2"))
@@ -138,6 +147,9 @@ test_that("validateFeatures rejects a type not in the supplied types", {
   expect_invisible(validateFeatures(x, types = c("road", "mine")))
   expect_error(validateFeatures(x, types = "road"), "unknown type")
   expect_error(validateFeatures(x, types = "road"), "src:2")
+  expect_invisible(validateFeatures(x, types = data.frame(type = c("road", "mine"))))
+  expect_error(validateFeatures(x, types = data.frame(key = "road")),
+               "types has no type column")
 })
 
 test_that("validateFeatures names at most 10 offending featureIDs", {
@@ -157,6 +169,23 @@ test_that("setStatus to removed sets yearOff", {
   expect_identical(x$attr[featureID == "src:1", status], "removed")
   expect_identical(x$attr[featureID == "src:1", yearOff], 2020L)
   expect_identical(x$attr[featureID == "src:2", yearOff], NA_integer_)
+})
+
+test_that("setStatus to recovered sets yearOff", {
+  x <- setStatus(twoFeatures(), "src:2", "recovered", 2015L)
+  expect_identical(x$attr[featureID == "src:2", status], "recovered")
+  expect_identical(x$attr[featureID == "src:2", yearOff], 2015L)
+})
+
+test_that("setStatus to a present status clears yearOff", {
+  x <- setStatus(twoFeatures(), "src:1", "removed", 2020L)
+  x <- setStatus(x, "src:1", "active")
+  expect_identical(x$attr[featureID == "src:1", yearOff], NA_integer_)
+})
+
+test_that("setStatus rejects a non-numeric year with its own error", {
+  expect_error(setStatus(twoFeatures(), "src:1", "removed", "2020"),
+               "setStatus: a single whole year")
 })
 
 test_that("setStatus rejects unknown featureIDs and statuses", {
@@ -226,4 +255,15 @@ test_that("validateOverrides rejects duplicate keys and unknown featureIDs", {
   expect_error(validateOverrides(ov2, x), "unknown featureID")
   expect_error(validateOverrides(ov2, x), "src:9")
   expect_error(validateOverrides(ov[, -"evidence"], x), "evidence")
+  ov3 <- data.table::copy(ov)
+  ov3$zoiM <- as.character(ov3$zoiM)
+  expect_error(validateOverrides(ov3, x), "zoiM must be numeric")
+  ov3 <- data.table::copy(ov)
+  ov3$zoiM[1] <- -1
+  expect_error(validateOverrides(ov3, x), "zoiM must be >= 0")
+  ov3$zoiM[1] <- NA_real_
+  expect_invisible(validateOverrides(ov3, x))
+  ov3 <- data.table::copy(ov)
+  ov3$priority <- as.character(ov3$priority)
+  expect_error(validateOverrides(ov3, x), "priority must be numeric")
 })

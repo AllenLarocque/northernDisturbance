@@ -149,7 +149,8 @@ addFeatures <- function(x, attr, geom) {
 #' @param status One value of [statusLevels()].
 #' @param year Integer year of the change. Required for `removed` and
 #'   `recovered`, which set `yearOff` to `year`; otherwise unused.
-#' @return `x` with `status` (and, if applicable, `yearOff`) updated.
+#' @return `x` with `status` and `yearOff` updated: `removed` and `recovered`
+#'   set `yearOff` to `year`; every other status clears it to `NA`.
 #' @export
 setStatus <- function(x, featureID, status, year) {
   stopifnot(inherits(x, "disturbanceFeatures"))
@@ -166,12 +167,14 @@ setStatus <- function(x, featureID, status, year) {
   rows <- which(attr$featureID %in% ids)
   data.table::set(attr, i = rows, j = "status", value = status)
   if (status %in% c("removed", "recovered")) {
-    if (missing(year) || length(year) != 1L || is.na(year) ||
-        year != round(year)) {
+    if (missing(year) || !is.numeric(year) || length(year) != 1L ||
+        is.na(year) || year != round(year)) {
       stop("setStatus: a single whole year is required for status ", status,
            call. = FALSE)
     }
     data.table::set(attr, i = rows, j = "yearOff", value = as.integer(year))
+  } else {
+    data.table::set(attr, i = rows, j = "yearOff", value = NA_integer_)
   }
   x$attr <- attr
   validateFeatures(x)

@@ -92,7 +92,10 @@ validateFeatures <- function(x, types = NULL) {
   if (length(noGeom)) fail("attribute row with no geometry", noGeom)
 
   if (!is.null(types)) {
-    if (is.data.frame(types)) types <- types[["type"]]
+    if (is.data.frame(types)) {
+      if (!"type" %in% names(types)) fail("types has no type column")
+      types <- types[["type"]]
+    }
     bad <- !a$type %in% types
     if (any(bad)) fail("unknown type", id[bad])
   }
@@ -107,7 +110,8 @@ validateFeatures <- function(x, types = NULL) {
 #' @param ov A `data.frame` with columns `featureID`, `framework`, `variant`,
 #'   `zoiM`, `priority`, `source`, `evidence`.
 #' @param x The `disturbanceFeatures` object the overrides refer to.
-#' @return `ov`, invisibly. Stops on missing columns, a duplicate key, or a
+#' @return `ov`, invisibly. Stops on missing columns, a duplicate key, a
+#'   non-numeric or negative `zoiM`, a non-numeric `priority`, or a
 #'   `featureID` not in `x`.
 #' @export
 validateOverrides <- function(ov, x) {
@@ -123,6 +127,17 @@ validateOverrides <- function(ov, x) {
   if (anyDuplicated(key)) {
     stop("validateOverrides: duplicate key (featureID / framework / variant): ",
          idList(key[duplicated(key)]), call. = FALSE)
+  }
+  if (!is.numeric(ov$zoiM)) {
+    stop("validateOverrides: zoiM must be numeric", call. = FALSE)
+  }
+  bad <- !is.na(ov$zoiM) & ov$zoiM < 0
+  if (any(bad)) {
+    stop("validateOverrides: zoiM must be >= 0: ", idList(ov$featureID[bad]),
+         call. = FALSE)
+  }
+  if (!is.numeric(ov$priority)) {
+    stop("validateOverrides: priority must be numeric or integer", call. = FALSE)
   }
   unknown <- setdiff(ov$featureID, x$attr$featureID)
   if (length(unknown)) {
