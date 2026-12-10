@@ -28,14 +28,15 @@ bi <- function(x, overrides = NULL, ...) {
 q <- 30L # buildInfluence default quadsegs
 
 test_that("featuresAtYear keeps features on the landscape in the year", {
-  x <- feats(c(sq(0), sq(1000), sq(2000), sq(3000), sq(4000)),
+  # f6 comes on in the year itself and is kept; f5 goes off in it and is not.
+  x <- feats(c(sq(0), sq(1000), sq(2000), sq(3000), sq(4000), sq(5000)),
              type = "settlement",
-             yearOn = c(2020L, 2000L, 2000L, NA, 2019L),
-             yearOff = c(NA, 2018L, 2021L, NA, 2019L))
+             yearOn = c(2020L, 2000L, 2000L, NA, 2019L, 2019L),
+             yearOff = c(NA, 2018L, 2021L, NA, 2019L, NA))
   out <- featuresAtYear(x, 2019)
   expect_s3_class(out, "disturbanceFeatures")
-  expect_setequal(out$attr$featureID, c("f3", "f4"))
-  expect_setequal(out$polygons$featureID, c("f3", "f4"))
+  expect_setequal(out$attr$featureID, c("f3", "f4", "f6"))
+  expect_setequal(out$polygons$featureID, c("f3", "f4", "f6"))
   expect_error(featuresAtYear(x, 2019.5), "whole year")
   expect_error(featuresAtYear(x, c(2019, 2020)), "whole year")
 })
@@ -121,12 +122,16 @@ test_that("overrides of features not in x (filtered out by year) are ignored", {
 
 test_that("lines are buffered by half their width, or half the type default", {
   # highway: defaultWidthM 60.
+  # Different lengths, so swapping the two widths would change the total.
   line <- "LINESTRING (0 0, 1000 0)"
-  x <- feats(c(line, "LINESTRING (0 5000, 1000 5000)"), type = "highway",
-             widthM = c(20, NA))
+  line2 <- "LINESTRING (0 5000, 2500 5000)"
+  x <- feats(c(line, line2), type = "highway", widthM = c(20, NA))
   out <- bi(x, overrides = ov(c("f1", "f2"), c(0, 0)))
   l1 <- terra::vect(line, crs = crs)
-  l2 <- terra::vect("LINESTRING (0 5000, 1000 5000)", crs = crs)
+  l2 <- terra::vect(line2, crs = crs)
+  swapped <- area(terra::buffer(l1, 30, quadsegs = q)) +
+    area(terra::buffer(l2, 10, quadsegs = q))
+  expect_gt(abs(out$area_m2 - swapped), 1000)
   expect_equal(out$area_m2, area(terra::buffer(l1, 10, quadsegs = q)) +
                  area(terra::buffer(l2, 30, quadsegs = q)), tolerance = 1e-6)
   # With a zone: the zone is the footprint buffered by the zone width.
@@ -211,4 +216,81 @@ test_that("quadsegs is passed to the buffers", {
   coarse <- bi(x, quadsegs = 2L)
   fine <- bi(x)
   expect_lt(coarse$area_m2, fine$area_m2)
+})
+
+test_that("chained overlaps of several types: sum is the union, rows disjoint", {
+  # Four types in a chain, each zone overlapping the next, plus two
+  # overlapping features of the same type (mineralExploration).
+  x <- feats(c(sq(0), sq(20000), sq(36000), sq(36300), sq(42000)),
+             type = c("settlement", "mineActive", "mineralExploration",
+                      "mineralExploration", "industrial"))
+  out <- bi(x)
+  expect_identical(out$type, c("settlement", "mineActive", "mineralExploration",
+                               "industrial"))
+  w <- c(15000, 14000, 5000, 5000, 1000)
+  zones <- do.call(rbind, lapply(seq_along(w), function(i) {
+    terra::buffer(terra::vect(c(sq(0), sq(20000), sq(36000), sq(36300),
+                                sq(42000))[i], crs = crs), w[i], quadsegs = q)
+  }))
+  expect_equal(sum(out$area_m2), area(terra::aggregate(zones)), tolerance = 1e-6)
+  for (i in 1:3) for (j in (i + 1):4) {
+    # Pairwise disjoint: the union of two rows has the sum of their areas.
+    expect_equal(area(terra::aggregate(out[c(i, j)])),
+                 out$area_m2[i] + out$area_m2[j], tolerance = 1e-6)
+  }
+  # The two same-type features are not double counted.
+  me <- terra::aggregate(zones[3:4])
+  expect_equal(out$area_m2[3],
+               area(terra::erase(me, terra::aggregate(zones[1:2]))), tolerance = 1e-6)
+})
+
+bowtie <- "POLYGON ((0 0, 1000 1000, 1000 0, 0 1000, 0 0))" # true area 500,000
+
+test_that("an invalid (bowtie) polygon is repaired, with a message", {
+  x <- feats(bowtie, type = "settlement")
+  expect_message(out <- bi(x, overrides = ov("f1", 0)), "repaired 1 invalid.*f1")
+  expect_equal(out$area_m2, 5e5, tolerance = 1e-9)
+  expect_message(out <- bi(x, overrides = ov("f1", 100)), "repaired")
+  fixed <- terra::makeValid(terra::vect(bowtie, crs = crs))
+  expect_equal(out$area_m2, area(terra::buffer(fixed, 100, quadsegs = q)),
+               tolerance = 1e-6)
+  expect_message(out <- bi(x), "repaired")
+  expect_equal(out$area_m2, area(terra::buffer(fixed, 15000, quadsegs = q)),
+               tolerance = 1e-6)
+})
+
+test_that("a repaired bowtie overlapping another type gives no error", {
+  x <- feats(c(bowtie, sq(500)), type = c("settlement", "mineActive"))
+  expect_message(out <- bi(x, overrides = ov(c("f1", "f2"), c(0, 0))), "repaired")
+  expect_identical(out$type, c("settlement", "mineActive"))
+  # mineActive (500..1000 square) loses its overlap with the bowtie.
+  expect_equal(sum(out$area_m2), 5e5 + 250000 - 125000, tolerance = 1e-9)
+})
+
+childFrameworks <- function() {
+  registry("frameworks", overrides = data.frame(
+    framework = "bathurstCLDF", variant = "planChild", parentVariant = "plan",
+    unitsSource = "cldfRAA", unitField = "RAA", metric = "areaUnionKm2",
+    bufferRule = "byType", mergeRule = "unionPrecedence",
+    fireTreatment = "separate", specialFun = NA_character_, calibrated = NA,
+    source = NA_character_, evidence = "test"))
+}
+
+test_that("overrides follow the variant chain; the most specific wins", {
+  x <- feats(c(sq(0), sq(50000)), type = "mineralExploration")
+  o <- rbind(ov(c("f1", "f2"), c(2000, 2000)), ov("f2", 0, variant = "planChild"))
+  out <- buildInfluence(x, overrides = o, framework = "bathurstCLDF",
+                        variant = "planChild", frameworks = childFrameworks())
+  # f1 inherits the plan override (2000 m); f2 takes the child's (0 m).
+  b <- terra::buffer(terra::vect(sq(0), crs = crs), 2000, quadsegs = q)
+  expect_equal(out$area_m2, area(b) + 500 * 500, tolerance = 1e-6)
+  # The plan variant ignores the child's override.
+  out <- bi(x, overrides = o)
+  expect_equal(out$area_m2, 2 * area(b), tolerance = 1e-6)
+})
+
+test_that("quadsegs must be a whole number", {
+  x <- feats(sq(0), type = "settlement")
+  expect_error(bi(x, quadsegs = 2.5), "whole number")
+  expect_error(bi(x, quadsegs = 0), "whole number")
 })

@@ -107,6 +107,18 @@ test_that("addFeatures rejects geometry outside ESRI:102002", {
   expect_error(addFeatures(newFeatures(), featAttr("src:1"), g), "crs")
 })
 
+test_that("validateFeatures rejects empty geometries, naming them", {
+  g <- terra::vect(c("POLYGON EMPTY", "POLYGON ((0 0, 100 0, 100 100, 0 0))"),
+                   crs = "ESRI:102002")
+  g$featureID <- c("src:e", "src:ok")
+  expect_error(addFeatures(newFeatures(), featAttr(c("src:e", "src:ok")), g),
+               "empty geometry in polygons.*src:e")
+  l <- terra::vect("LINESTRING EMPTY", crs = "ESRI:102002")
+  l$featureID <- "src:l"
+  expect_error(addFeatures(newFeatures(), featAttr("src:l"), l),
+               "empty geometry in lines.*src:l")
+})
+
 test_that("validateFeatures rejects a duplicate featureID", {
   x <- addFeatures(newFeatures(), featAttr("src:1"), lineGeom("src:1"))
   expect_error(addFeatures(x, featAttr("src:1"), polyGeom("src:1")),

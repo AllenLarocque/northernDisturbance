@@ -8,9 +8,9 @@
 #' non-empty, unique `featureID`; `status` in [statusLevels()]; `season` in
 #' [seasonLevels()] or `NA`; `recovery` in 0-1 or `NA`; `yearOff` not before
 #' `yearOn`; each geometry set in `ESRI:102002`, of its own geometry type,
-#' with a single `featureID` column; every attribute row has exactly one
-#' geometry and every geometry has an attribute row; and, if `types` is given,
-#' `type` is one of them.
+#' with a single `featureID` column and no empty geometry; every attribute
+#' row has exactly one geometry and every geometry has an attribute row; and,
+#' if `types` is given, `type` is one of them.
 #'
 #' @param x A `disturbanceFeatures` object.
 #' @param types Optional allowed values of `type`: a character vector, or a
@@ -81,6 +81,8 @@ validateFeatures <- function(x, types = NULL) {
     if (nrow(g) > 0L && terra::geomtype(g) != set) {
       fail(paste0("geometry type: ", set, " holds ", terra::geomtype(g)), g$featureID)
     }
+    empty <- emptyGeoms(g)
+    if (any(empty)) fail(paste0("empty geometry in ", set), g$featureID[empty])
     geomIDs <- c(geomIDs, g$featureID)
   }
   if (anyDuplicated(geomIDs)) {
@@ -149,4 +151,11 @@ validateOverrides <- function(ov, x) {
     stop("validateOverrides: unknown featureID: ", idList(unknown), call. = FALSE)
   }
   invisible(ov)
+}
+
+# TRUE for each empty geometry (terra gives it one NaN coordinate row).
+emptyGeoms <- function(g) {
+  if (!nrow(g)) return(logical(0))
+  gm <- terra::geom(g)
+  seq_len(nrow(g)) %in% gm[is.nan(gm[, "x"]), "geom"]
 }

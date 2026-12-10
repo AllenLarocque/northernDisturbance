@@ -30,11 +30,18 @@ featuresAtYear <- function(x, year) {
 #'    stops otherwise, naming the types (features are never dropped silently).
 #' 2. Features whose `status` is not in their rule's `countsStatus` are
 #'    dropped: they contribute nothing.
-#' 3. Zone width per feature: the override `zoiM` if the feature has an
-#'    override row for exactly this `framework` and `variant` and its `zoiM`
-#'    is not `NA`; otherwise the rule's `zoiUsedM`; `NA` counts as 0. A width
-#'    of 0 gives the footprint only; there is no default buffer.
-#' 4. Footprint: a polygon as it is; a line buffered by `widthM / 2`, or by
+#' 3. Zone width per feature: the override `zoiM` if the feature's override
+#'    row applies and its `zoiM` is not `NA`; otherwise the rule's
+#'    `zoiUsedM`; `NA` counts as 0. A width of 0 gives the footprint only;
+#'    there is no default buffer. Overrides follow the variant chain as rules
+#'    do: a row applies when its `framework` is `framework` and its `variant`
+#'    is in [variantChain()] of `variant`; per feature, the row of the most
+#'    specific variant wins as a whole (an `NA` in it falls back to the rule,
+#'    not to a parent variant's override).
+#' 4. Footprint: a polygon as it is (invalid geometries, such as a
+#'    self-intersecting "bowtie", are first repaired with
+#'    [terra::makeValid()], which keeps the polygon parts, with a message
+#'    naming the repaired features); a line buffered by `widthM / 2`, or by
 #'    the type's `defaultWidthM / 2` when `widthM` is `NA`; a point buffered
 #'    by `defaultWidthM / 2`. A line or point with no positive width stops.
 #'    Lines and points are buffered once, by footprint half-width plus zone
@@ -64,14 +71,18 @@ featuresAtYear <- function(x, year) {
 #' @param x A `disturbanceFeatures` object, usually from [featuresAtYear()].
 #'   Every geometry set must be in `ESRI:102002`.
 #' @param rules A zoiRules registry (see [registry()]).
-#' @param overrides A feature override table (see [validateOverrides()]), or
-#'   `NULL`. Rows for other frameworks or variants, or for features not in
-#'   `x` (such as features filtered out by year), are ignored.
+#' @param overrides A feature override table, or `NULL`. Rows for other
+#'   frameworks, for variants outside the variant chain, or for features not
+#'   in `x` are ignored: `x` is usually filtered by [featuresAtYear()], which
+#'   drops features that still have overrides. The caller must therefore
+#'   check the table with [validateOverrides()] against the unfiltered
+#'   features; here only the rows that apply are checked.
 #' @param framework,variant The framework variant to build.
 #' @param seed A single integer seed for [sampleZoi()].
 #' @param types A disturbanceTypes registry, for `defaultWidthM`.
 #' @param frameworks A frameworks registry, for the variant chain.
-#' @param quadsegs Segments per quarter circle in [terra::buffer()].
+#' @param quadsegs Segments per quarter circle in [terra::buffer()], a whole
+#'   number >= 1.
 #' @return A polygon `SpatVector` in `ESRI:102002`, one row per type with
 #'   area left, ordered by precedence, with columns `type`, `priority` (the
 #'   rule's), `zoiUsedM` (the rule's sampled width, even where per-feature
@@ -85,8 +96,8 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
   stopifnot(inherits(x, "disturbanceFeatures"))
   fail <- function(...) stop("buildInfluence: ", ..., call. = FALSE)
   if (!is.numeric(quadsegs) || length(quadsegs) != 1L || is.na(quadsegs) ||
-      quadsegs < 1) {
-    fail("quadsegs must be a single number >= 1")
+      quadsegs < 1 || quadsegs != round(quadsegs)) {
+    fail("quadsegs must be a single whole number >= 1")
   }
   for (set in geomSets) {
     if (!terra::same.crs(x[[set]], featureCRS)) {
@@ -114,7 +125,8 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
   ri <- match(a$type, r$type)
 
   # Overrides for exactly this framework and variant, for features in x.
-  ovr <- matchOverrides(overrides, x, a$featureID, framework, variant, fail)
+  chain <- variantChain(framework, variant, frameworks)
+  ovr <- matchOverrides(overrides, x, a$featureID, framework, chain, fail)
   zoi <- ifelse(is.na(ovr$zoiM), r$zoiUsedM[ri], ovr$zoiM)
   zoi[is.na(zoi)] <- 0
   rulePriority <- as.double(r$priority[ri])
@@ -152,7 +164,7 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
   for (set in geomSets) {
     ids <- a$featureID[gt == set]
     if (!length(ids)) next
-    g <- featureGeoms(queryFeatures(x, featureID = ids))
+    g <- repairGeoms(featureGeoms(queryFeatures(x, featureID = ids)), set, fail)
     d <- dist[match(g$featureID, a$featureID)]
     g <- g[, "type"]
     pos <- d > 0
@@ -188,9 +200,31 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
   out
 }
 
-# Override zoiM and priority per featureID (NA where none), from the rows for
-# exactly framework/variant whose features are in x.
-matchOverrides <- function(overrides, x, featureID, framework, variant, fail) {
+# Repairs invalid geometries with terra::makeValid() (for polygons it keeps
+# the polygon parts), with a message naming them; stops if a repair leaves
+# an empty geometry.
+repairGeoms <- function(g, set, fail) {
+  bad <- !terra::is.valid(g)
+  if (!any(bad)) return(g)
+  ids <- g$featureID[bad]
+  message("buildInfluence: repaired ", sum(bad), " invalid ", set,
+          " geometries with terra::makeValid() (featureIDs ", idList(ids), ")")
+  fixed <- terra::makeValid(g[bad])
+  if (nrow(fixed) != sum(bad) || terra::geomtype(fixed) != set) {
+    fail("could not repair invalid ", set, " (featureIDs ", idList(ids), ")")
+  }
+  empty <- emptyGeoms(fixed)
+  if (any(empty)) {
+    fail("invalid ", set, " are empty after repair (featureIDs ",
+         idList(fixed$featureID[empty]), ")")
+  }
+  rbind(g[!bad], fixed)
+}
+
+# Override zoiM and priority per featureID (NA where none), from the rows of
+# framework whose variant is in chain and whose features are in x; per
+# featureID the row of the earliest (most specific) variant in chain wins.
+matchOverrides <- function(overrides, x, featureID, framework, chain, fail) {
   none <- list(zoiM = rep(NA_real_, length(featureID)),
                priority = rep(NA_real_, length(featureID)))
   if (is.null(overrides) || !nrow(overrides)) return(none)
@@ -199,10 +233,12 @@ matchOverrides <- function(overrides, x, featureID, framework, variant, fail) {
     fail("overrides need columns featureID, framework, variant, zoiM, priority, ",
          "source, evidence")
   }
-  keep <- overrides$framework %in% framework & overrides$variant %in% variant &
+  keep <- overrides$framework %in% framework & overrides$variant %in% chain &
     overrides$featureID %in% x$attr$featureID
   o <- overrides[keep, , drop = FALSE]
   validateOverrides(o, x)
+  o <- o[order(match(o$variant, chain)), , drop = FALSE]
+  o <- o[!duplicated(o$featureID), , drop = FALSE]
   m <- match(featureID, o$featureID)
   list(zoiM = as.double(o$zoiM[m]), priority = as.double(o$priority[m]))
 }

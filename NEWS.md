@@ -40,4 +40,7 @@
   priority number, so per-type areas sum to the area of the union. It stops
   on types with no rule, zones with no priority, override priorities that
   differ from their type's, lines or points with no width, and geometry not
-  in `ESRI:102002`. Buffers use `quadsegs = 30` by default.
+  in `ESRI:102002`. Buffers use `quadsegs = 30` by default. Invalid
+  geometries are repaired with `terra::makeValid()` (with a message), and
+  overrides follow the variant chain like rules (most specific wins).
+* `validateFeatures()` rejects empty geometries, naming their featureIDs.
