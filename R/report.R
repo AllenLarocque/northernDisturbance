@@ -33,10 +33,10 @@ metricsColumns <- c("run", "scenario", "replicate", "year", "framework", "varian
 #'   one row per unit, unique non-missing names (the northStudyArea module's
 #'   reporting units).
 #' @param framework,variant The framework variant the zones were built for.
-#' @param year A single whole year.
+#' @param year A single whole year, 1 to 9999.
 #' @param run,scenario Single run and scenario names; `scenario` defaults to
 #'   `run`.
-#' @param replicate A single whole replicate number.
+#' @param replicate A single whole replicate number, 1 or more.
 #' @param herd A single herd name, or `NA`.
 #' @return A `data.table` with the frameworkMetrics columns `run, scenario,
 #'   replicate, year, framework, variant, herd, unit, type, metric, value,
@@ -50,12 +50,15 @@ unitMetrics <- function(zones, units, framework, variant, year, run,
   }
   one(framework, "framework"); one(variant, "variant"); one(run, "run")
   one(scenario, "scenario"); one(herd, "herd", na = TRUE)
-  whole <- function(x, nm) {
-    if (!is.numeric(x) || length(x) != 1L || is.na(x) || x != round(x)) {
-      fail(nm, " must be a single whole number")
+  # Bounded so as.integer() never gives NA (Inf and huge values included).
+  whole <- function(x, nm, lo, hi) {
+    if (!is.numeric(x) || length(x) != 1L || is.na(x) || x != round(x) ||
+        x < lo || x > hi) {
+      fail(nm, " must be a single whole number from ", lo, " to ", hi)
     }
   }
-  whole(year, "year"); whole(replicate, "replicate")
+  whole(year, "year", 1, 9999)
+  whole(replicate, "replicate", 1, .Machine$integer.max)
   for (nm in c("zones", "units")) {
     v <- get(nm)
     if (!inherits(v, "SpatVector")) fail(nm, " must be a SpatVector")
@@ -138,7 +141,7 @@ unitMetrics <- function(zones, units, framework, variant, year, run,
 #' ordered by `tierOrder`, each tier's `lower` equals the previous tier's
 #' `upper` (no gap or overlap), `lower < upper`, and the last `upper` is
 #' `Inf`. Their `units` must match the rows' `units`. The call stops if a
-#' plan total row has an `NA` value, a unit with no thresholds (never a
+#' plan total row has an `NA` or non-finite value, a unit with no thresholds (never a
 #' silent `NA` tier), or a value below the lowest tier. Thresholds of units
 #' not in `dt` are not checked.
 #'
@@ -182,6 +185,10 @@ assignTier <- function(dt, thresholds = registry("thresholds"),
     if (anyNA(v)) {
       fail("plan total rows with an NA value (units ", idList(unique(out$unit[plan][is.na(v)])), ")")
     }
+    if (any(!is.finite(v))) {
+      fail("plan total rows with a non-finite value (units ",
+           idList(unique(out$unit[plan][!is.finite(v)])), ")")
+    }
     fu <- paste(out$framework[plan], out$unit[plan], sep = " / ")
     thKey <- paste(thresholds$framework, thresholds$unit, sep = " / ")
     missing <- setdiff(fu, thKey)
@@ -217,6 +224,9 @@ assignTier <- function(dt, thresholds = registry("thresholds"),
       i <- vapply(val, function(v) {
         which(v < th$upper | (th$upperInclusive & v == th$upper))[1]
       }, integer(1))
+      if (anyNA(i)) {
+        fail("values with no tier for ", k, ": ", idList(val[is.na(i)]))
+      }
       tier[rows] <- th$tier[i]
     }
   }

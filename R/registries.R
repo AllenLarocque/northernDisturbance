@@ -169,7 +169,7 @@ keyString <- function(dt, keys) {
 #'   disturbanceTypes registry, and, for `zoiRules`, a
 #'   negative `zoiM`, `zoiMaxM < zoiM`, or a `countsStatus` entry
 #'   (pipe-separated) that is empty or not in [statusLevels()], and, for
-#'   `thresholds`, a missing `upperInclusive`.
+#'   `thresholds`, a missing `upperInclusive` or `tierOrder`.
 #' @export
 validateRegistry <- function(name, dt) {
   checkRegistryName(name, "validateRegistry")
@@ -228,6 +228,8 @@ validateRegistry <- function(name, dt) {
   if (name == "thresholds") {
     bad <- is.na(dt$upperInclusive)
     if (any(bad)) fail("upperInclusive must be TRUE or FALSE: ", idList(key[bad]))
+    bad <- is.na(dt$tierOrder)
+    if (any(bad)) fail("tierOrder is missing: ", idList(key[bad]))
   }
   if (name == "zoiRules") {
     bad <- !is.na(dt$zoiM) & dt$zoiM < 0

@@ -226,3 +226,35 @@ test_that("unitMetrics takes buildInfluence() output; units covering it keep all
   }
   expect_true(all(c("A", "B") %in% cc$unit))
 })
+
+test_that("assignTier stops on non-finite plan values", {
+  expect_error(assignTier(planRows(Inf)), "non-finite")
+  expect_error(assignTier(planRows(c(10, -Inf))), "non-finite")
+  # A non-finite value on a non-tiered row is left alone.
+  r <- planRows(Inf)
+  r$metric <- "typeContributionKm2"
+  r$type <- "settlement"
+  expect_identical(assignTier(r)$tier, NA_character_)
+})
+
+test_that("unitMetrics: year and replicate stay within integer range", {
+  z <- mkZones(rect(1e4, 1e4, 2e4, 2e4), type = "settlement")
+  for (y in c(0, 10000, 1e10, Inf, -Inf, 2019.5)) {
+    expect_error(expect_no_warning(unitMetrics(
+      z, mkUnits(), framework = "bathurstCLDF", variant = "plan", year = y,
+      run = "test")), "year must be a single whole number from 1 to 9999")
+  }
+  expect_identical(unique(um(z)$year), 2019L)
+  expect_identical(unique(unitMetrics(z, mkUnits(), "bathurstCLDF", "plan",
+                                      year = 9999, run = "t")$year), 9999L)
+  for (r in c(0, 3e9, Inf)) {
+    expect_error(um(z, replicate = r), "replicate must be")
+  }
+})
+
+test_that("validateRegistry rejects a missing tierOrder in thresholds", {
+  th <- registry("thresholds")
+  th$tierOrder[2] <- NA
+  expect_error(validateRegistry("thresholds", th), "tierOrder is missing.*Area 1 / Cautionary")
+  expect_error(assignTier(planRows(10), thresholds = th), "tierOrder is missing")
+})
