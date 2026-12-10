@@ -216,8 +216,9 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
 # geometry is buffered by d (its footprint adds no area, its zone counts);
 # with d 0 or NA, or nothing left, it is dropped. Both with a message. Any
 # other failed repair stops. Returns list(g = the geometries to buffer as
-# usual, zones = finished zones of collapsed polygons, or NULL).
-repairGeoms <- function(g, set, d, quadsegs, fail) {
+# usual, zones = finished zones of collapsed polygons, or NULL). `g` needs a
+# featureID column (the IDs named in messages); `caller` prefixes messages.
+repairGeoms <- function(g, set, d, quadsegs, fail, caller = "buildInfluence") {
   invalid <- !terra::is.valid(g)
   if (!any(invalid)) return(list(g = g, zones = NULL))
   bad <- invalid
@@ -244,12 +245,12 @@ repairGeoms <- function(g, set, d, quadsegs, fail) {
       }
     }
     if (length(collapsed)) {
-      message("buildInfluence: zero-area polygon buffered as line/point by its zone ",
+      message(caller, ": zero-area polygon buffered as line/point by its zone ",
               "width (", length(collapsed), " features; featureIDs ",
               idList(collapsed), ")")
     }
     if (length(drop)) {
-      message("buildInfluence: zero-area polygon dropped: contributes no area ",
+      message(caller, ": zero-area polygon dropped: contributes no area ",
               "(", length(drop), " features; featureIDs ", idList(drop), ")")
     }
     bad <- bad & !zero
@@ -269,7 +270,7 @@ repairGeoms <- function(g, set, d, quadsegs, fail) {
   }
   if (length(fixed)) {
     fixed <- do.call(rbind, fixed)
-    message("buildInfluence: repaired ", nrow(fixed), " invalid ", one,
+    message(caller, ": repaired ", nrow(fixed), " invalid ", one,
             " geometries with terra::makeValid() (featureIDs ",
             idList(fixed$featureID), ")")
   }

@@ -233,3 +233,106 @@ assignTier <- function(dt, thresholds = registry("thresholds"),
   data.table::set(out, j = "tier", value = tier)
   out
 }
+
+#' GNWT's own CLDF disturbance per Range Assessment Area
+#'
+#' The reference for checking our Bathurst CLDF numbers against GNWT's:
+#' the union of the total-disturbance polygons of GNWT layer 117 (footprint
+#' with its zone of influence, `cldfTotal`), clipped to each Range
+#' Assessment Area of layer 114 (`cldfRAA`), in km², with GNWT's own tier
+#' for each area.
+#'
+#' Layer 117 may overlap itself, so it is dissolved to a single union first:
+#' overlapping polygons count once. The union is clipped to each area with
+#' [terra::intersect()] and measured as planar area (`expanse(transform =
+#' FALSE)`) in `ESRI:102002`, exactly as [unitMetrics()] clips and measures
+#' zones, so the clipping convention cancels out when the two are compared.
+#' Invalid polygons in either layer are repaired with [terra::makeValid()],
+#' as in [buildInfluence()], with a message.
+#'
+#' `referenceTier` is the area's `tierField` value mapped onto the tier names
+#' of `framework` in the thresholds registry, ignoring case and extra
+#' whitespace (so `"HIGH  RISK"` gives `"High Risk"`). The call stops on a
+#' value that matches no tier, or a missing one, naming it and the area.
+#'
+#' @param total117 A polygon `SpatVector` in `ESRI:102002`: GNWT layer 117
+#'   (`cldfTotal`). It may have 0 rows.
+#' @param raa114 A polygon `SpatVector` in `ESRI:102002`: GNWT layer 114
+#'   (`cldfRAA`), one row per area with unique, non-missing names.
+#' @param unitField The column of `raa114` with the area names.
+#' @param tierField The column of `raa114` with GNWT's tier.
+#' @param thresholds A thresholds registry (see [registry()]); its `tier`
+#'   column gives the allowed tier names.
+#' @param framework The framework whose tier names are used.
+#' @return A `data.table` with one row per area of `raa114`, in its row
+#'   order: `unit` (character), `referenceKm2` (double; 0 where layer 117
+#'   has no area), `referenceTier` (character).
+#' @export
+cldfReferenceMetrics <- function(total117, raa114, unitField = "RAA",
+                                 tierField = "CEMF_STAT",
+                                 thresholds = registry("thresholds"),
+                                 framework = "bathurstCLDF") {
+  caller <- "cldfReferenceMetrics"
+  fail <- function(...) stop(caller, ": ", ..., call. = FALSE)
+  for (nm in c("total117", "raa114")) {
+    v <- get(nm)
+    if (!inherits(v, "SpatVector")) fail(nm, " must be a SpatVector")
+    if (!terra::same.crs(v, featureCRS)) {
+      fail(nm, " are not in ", featureCRS, "; project them first")
+    }
+    if (nrow(v) > 0L && terra::geomtype(v) != "polygons") fail(nm, " must be polygons")
+  }
+  for (f in c(unitField, tierField)) {
+    if (!f %in% names(raa114)) fail("raa114 needs a ", f, " column")
+  }
+  if (!nrow(raa114)) fail("raa114 has no rows")
+  un <- as.character(raa114[[unitField, drop = TRUE]])
+  if (any(is.na(un) | un == "")) fail("missing unit names in raa114 (", unitField, ")")
+  if (anyDuplicated(un)) {
+    fail("duplicate unit names: ", idList(unique(un[duplicated(un)])),
+         "; dissolve raa114 by ", unitField, " first")
+  }
+
+  # GNWT's tier, mapped onto the registry's tier names.
+  validateRegistry("thresholds", thresholds)
+  allowed <- unique(thresholds$tier[thresholds$framework == framework])
+  if (!length(allowed)) fail("no thresholds for framework ", framework)
+  norm <- function(x) tolower(gsub("[[:space:]]+", " ", trimws(x)))
+  stat <- as.character(raa114[[tierField, drop = TRUE]])
+  if (anyNA(stat)) {
+    fail("missing ", tierField, " for units: ", idList(un[is.na(stat)]))
+  }
+  m <- match(norm(stat), norm(allowed))
+  if (anyNA(m)) {
+    fail(tierField, " values that match no tier of ", framework, " (",
+         idList(allowed), "): ",
+         paste0('"', stat[is.na(m)], '" (', un[is.na(m)], ")", collapse = ", "))
+  }
+
+  km2 <- stats::setNames(rep(0, length(un)), un)
+  if (nrow(total117) > 0L) {
+    t <- total117[, 0]
+    t$featureID <- paste0("row ", seq_len(nrow(t)))
+    t <- repairGeoms(t, "polygons", rep(NA_real_, nrow(t)), 1L, fail, caller)$g
+    u <- raa114[, 0]
+    u$featureID <- un
+    u <- repairGeoms(u, "polygons", rep(NA_real_, nrow(u)), 1L, fail, caller)$g
+    if (!setequal(u$featureID, un)) {
+      fail("raa114 polygons lost in repair: ", idList(setdiff(un, u$featureID)))
+    }
+    u$unit <- u$featureID
+    u <- u[, "unit"]
+    if (nrow(t) > 0L) {
+      z <- terra::aggregate(t[, 0])
+      z$type <- "total117"
+      p <- terra::intersect(z, u)
+      if (nrow(p) > 0L) {
+        a <- terra::expanse(p, unit = "m", transform = FALSE) / 1e6
+        s <- tapply(a, p$unit, sum)
+        km2[names(s)] <- as.double(s)
+      }
+    }
+  }
+  data.table::data.table(unit = un, referenceKm2 = unname(km2),
+                         referenceTier = allowed[m])
+}
