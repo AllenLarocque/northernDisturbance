@@ -10,3 +10,26 @@
   CLDF study area, framework and herd, and the five GNWT sources; the other
   registries are header-only). Thresholds are a registry of their own, one row
   per framework, unit and tier.
+* Source adapters: `mapSourceTypes()`, `adaptCLDFFootprint()` and
+  `adaptILC()` turn the GNWT CLDF footprint and ILC layers into typed
+  features plus per-feature zone-of-influence overrides; `sourceAdapters()`
+  and `runAdapters()` dispatch layers through the sources registry's
+  `adapter` column (`<function>:<argument>`).
+* Registry content: disturbance types, CLDF and ILC type maps, Bathurst CLDF
+  plan zone-of-influence rules, and the plan's thresholds for the five range
+  assessment areas, each row citing its source.
+* Zone-of-influence priorities follow one scale, the hierarchy in CLDF
+  Appendix B Table 3 (1 takes precedence). `adaptILC()` overrides keep the
+  ILC `ZOI` but leave `priority` `NA` (the ILC `Priority` is GNWT's own
+  scale), so the type rule's priority applies.
+* typeMaps gains `defersToCodeClass`: a label such as `Highway Bridge` on a
+  line whose `FCODE` maps to a type of that class (`road`) takes the code's
+  type; every other disagreement still stops `adaptILC()`.
+* Both adapters stop when a feature has a zone of influence but no priority
+  from its override or its type's rule, and on missing or empty feature IDs.
+  `runAdapters()` passes named `...` arguments to the adapters that take
+  them. `validateRegistry()` rejects duplicate adapters and unknown
+  `defersToCodeClass` values.
+* Fixed `resolveZoiRules()` and `variantChain()`: the framework filter inside
+  a data.table subset compared the column with itself, so rows of other
+  frameworks leaked in.

@@ -38,9 +38,12 @@ test_that("every registry CSV loads, is typed, and validates", {
   }
 })
 
-test_that("header-only registries are 0-row tables with the right classes", {
+test_that("a header-only registry file reads as a 0-row table with the right classes", {
   for (nm in c("typeMaps", "disturbanceTypes", "zoiRules", "thresholds")) {
-    dt <- registry(nm)
+    f <- tempfile(fileext = ".csv")
+    writeLines(paste(names(registryColumns(nm)), collapse = ","), f)
+    dt <- readRegistryFile(nm, f)
+    unlink(f)
     expect_identical(nrow(dt), 0L, info = nm)
     expect_identical(vapply(dt, function(col) class(col)[1], ""),
                      registryColumns(nm), info = nm)
@@ -163,10 +166,49 @@ test_that("resolveZoiRules: the most specific variant wins per type", {
   expect_identical(nrow(res2), 3L)
 })
 
-test_that("resolveZoiRules on the empty seeded registry gives 0 rows", {
+test_that("resolveZoiRules and variantChain filter by framework (regression)", {
+  # Inside `[.data.table`, a bare `framework` is the column, so a filter
+  # written `r[r$framework == framework]` kept every framework.
+  fw <- chainFrameworks()
+  rules <- chainRules()
+  other <- data.table::data.table(
+    type = c("road", "only"), framework = "other", variant = c("c", "plan"),
+    zoiM = c(9999, 1), zoiMaxM = NA_real_, priority = c(9, 9),
+    countsStatus = "active|inactive", source = NA_character_, evidence = "test fixture"
+  )
+  otherFw <- chainFrameworks(c(plan = NA, c = "plan"))[, framework := "other"]
+  frameworks <- rbind(otherFw, fw)
+  expect_identical(variantChain("fw", "c", frameworks = frameworks), c("c", "b", "plan"))
+  expect_identical(variantChain("other", "c", frameworks = frameworks), c("c", "plan"))
+  res <- resolveZoiRules("fw", "c", rules = rbind(other, rules), frameworks = frameworks)
+  expect_setequal(res$type, c("road", "mine", "pad"))
+  expect_true(all(res$framework == "fw"))
+  expect_identical(res[type == "road"]$zoiM, 2000)
+  res2 <- resolveZoiRules("other", "c", rules = rbind(other, rules), frameworks = frameworks)
+  expect_setequal(res2$type, c("road", "only"))
+  expect_identical(res2[type == "road"]$zoiM, 9999)
+})
+
+test_that("resolveZoiRules on the shipped registry gives one row per type", {
   res <- resolveZoiRules("bathurstCLDF", "plan")
-  expect_identical(nrow(res), 0L)
+  expect_identical(anyDuplicated(res$type), 0L)
   expect_identical(names(res), names(registryColumns("zoiRules")))
+  expect_identical(res[type == "mineActive"]$zoiM, 14000)
+})
+
+test_that("shipped thresholds: three tiers per RAA, contiguous, Desirable lowest", {
+  th <- registry("thresholds")[framework == "bathurstCLDF"]
+  expect_setequal(th$unit, paste("Area", 1:5))
+  for (u in unique(th$unit)) {
+    t <- th[unit == u][order(tierOrder)]
+    expect_identical(t$tier, c("Desirable", "Cautionary", "High Risk"), info = u)
+    expect_identical(t$lower[1], 0, info = u)
+    expect_identical(t$upper[1:2], t$lower[2:3], info = u)
+    expect_identical(t$upper[3], Inf, info = u)
+    expect_true(all(t$units == "km2"), info = u)
+  }
+  a2 <- th[unit == "Area 2"][order(tierOrder)]
+  expect_identical(a2$lower, c(0, 4500, 9000))
 })
 
 test_that("sampleZoi is reproducible, in range, and leaves the RNG untouched", {
@@ -251,15 +293,16 @@ test_that("missing key values error, naming the column", {
 test_that("duplicate keys compare columns, not pasted strings", {
   tm <- data.table::data.table(
     sourceFamily = c("a / b", "a"), sourceType = c("c", "b / c"),
-    type = c("x", "y"), source = NA_character_, evidence = "test fixture"
+    type = c("x", "y"), defersToCodeClass = NA_character_,
+    source = NA_character_, evidence = "test fixture"
   )
   expect_invisible(validateRegistry("typeMaps", tm))
   # An override with one of these keys replaces only its own row.
   dt <- registry("typeMaps", overrides = tm)
-  expect_identical(nrow(dt), 2L)
+  expect_identical(nrow(dt), nrow(registry("typeMaps")) + 2L)
   ov <- data.table::copy(tm[1])[, type := "z"]
   dt2 <- applyOverrides("typeMaps", dt, ov)
-  expect_identical(nrow(dt2), 2L)
+  expect_identical(nrow(dt2), nrow(dt))
   expect_identical(dt2[sourceFamily == "a / b"]$type, "z")
   expect_identical(dt2[sourceFamily == "a"]$type, "y")
   expect_error(validateRegistry("typeMaps", rbind(tm, tm[2])), "duplicate key")
