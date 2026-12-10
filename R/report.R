@@ -126,7 +126,11 @@ unitMetrics <- function(zones, units, framework, variant, year, run,
 #'
 #' Fills `tier` for the rows of `variant == "plan"` with metric
 #' `totalDisturbanceKm2` (`type` `NA`) from the thresholds of their framework
-#' and unit: the tier with `lower <= value < upper`. Every other row gets
+#' and unit: the tier with `lower <= value < upper`, or `lower <= value <=
+#' upper` when its `upperInclusive` is `TRUE`; the next tier's `lower` is
+#' then exclusive. This encodes the plan's wording as data: the Bathurst
+#' Range Plan (2019, Tables 3 and 4) gives Desirable as "< L", Cautionary as
+#' "L - U" and High Risk as "> U", so both L and U are Cautionary. Every other row gets
 #' `tier` `NA`: the thresholds are calibrated to the plan's method only, so
 #' other variants and per-type contributions are not tiered.
 #'
@@ -209,7 +213,10 @@ assignTier <- function(dt, thresholds = registry("thresholds"),
       if (any(val < th$lower[1])) {
         fail("values below the lowest tier for ", k, ": ", idList(val[val < th$lower[1]]))
       }
-      i <- findInterval(val, th$lower)
+      # First tier whose upper bound admits the value.
+      i <- vapply(val, function(v) {
+        which(v < th$upper | (th$upperInclusive & v == th$upper))[1]
+      }, integer(1))
       tier[rows] <- th$tier[i]
     }
   }

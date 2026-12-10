@@ -121,9 +121,23 @@ test_that("unitMetrics: stops on wrong CRS, duplicate units, overlapping zones",
 })
 
 test_that("assignTier: Area 2 thresholds from the shipped registry", {
-  out <- assignTier(planRows(c(6606, 4499.9, 9000, 0)))
-  expect_identical(out$tier, c("Cautionary", "Desirable", "High Risk", "Desirable"))
-  expect_identical(out$calibrated, rep(TRUE, 4))
+  # Plan Table 3: Desirable < 4,500; Cautionary 4,500 - 9,000; High Risk > 9,000.
+  out <- assignTier(planRows(c(6606, 4499.9, 4500, 9000, 9000.1, 0)))
+  expect_identical(out$tier, c("Cautionary", "Desirable", "Cautionary", "Cautionary",
+                               "High Risk", "Desirable"))
+  expect_identical(out$calibrated, rep(TRUE, 6))
+})
+
+test_that("assignTier: upperInclusive in the data decides the boundary", {
+  th <- registry("thresholds")
+  th[th$unit == "Area 2" & th$tier == "Cautionary", "upperInclusive"] <- FALSE
+  out <- assignTier(planRows(c(4500, 9000)), thresholds = th)
+  expect_identical(out$tier, c("Cautionary", "High Risk"))
+  th[th$unit == "Area 2" & th$tier == "Desirable", "upperInclusive"] <- TRUE
+  out <- assignTier(planRows(c(4500, 4500.1)), thresholds = th)
+  expect_identical(out$tier, c("Desirable", "Cautionary"))
+  th$upperInclusive[1] <- NA
+  expect_error(assignTier(planRows(1), thresholds = th), "upperInclusive")
 })
 
 test_that("assignTier: an empty unit gets value 0 and the lowest tier (Review Focus 5)", {
@@ -182,6 +196,13 @@ test_that("the shipped thresholds cover the RAA labels of layer 114", {
   expect_setequal(unique(th$unit[th$framework == "bathurstCLDF"]),
                   paste("Area", 1:5))
   expect_identical(unique(th$units), "km2")
+  # Both boundaries belong to Cautionary in every RAA (plan Tables 3 and 4).
+  expect_identical(th$upperInclusive, th$tier == "Cautionary")
+  up <- th$upper[th$tier == "Cautionary"]
+  lo <- th$lower[th$tier == "Cautionary"]
+  u <- th$unit[th$tier == "Cautionary"]
+  expect_identical(assignTier(planRows(c(lo, up), unit = c(u, u)))$tier,
+                   rep("Cautionary", 10))
   out <- assignTier(planRows(rep(0, 5), unit = paste("Area", 1:5)))
   expect_identical(out$tier, rep("Desirable", 5))
 })

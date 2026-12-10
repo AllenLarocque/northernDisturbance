@@ -52,8 +52,12 @@ registryColumns <- function(name) {
                    unitsSource = chr, unitField = chr, metric = chr,
                    bufferRule = chr, mergeRule = chr, fireTreatment = chr,
                    specialFun = chr, calibrated = "logical"),
+    # A tier holds lower <= value < upper, or value <= upper when
+    # upperInclusive is TRUE; the next tier's lower is then exclusive (see
+    # assignTier()).
     thresholds = c(framework = chr, unit = chr, tier = chr, tierOrder = num,
-                   lower = num, upper = num, units = chr)
+                   lower = num, upper = num, upperInclusive = "logical",
+                   units = chr)
   )
   c(cols, source = chr, evidence = chr)
 }
@@ -164,7 +168,8 @@ keyString <- function(dt, keys) {
 #'   `typeMaps`, a `defersToCodeClass` that is not a class of the shipped
 #'   disturbanceTypes registry, and, for `zoiRules`, a
 #'   negative `zoiM`, `zoiMaxM < zoiM`, or a `countsStatus` entry
-#'   (pipe-separated) that is empty or not in [statusLevels()].
+#'   (pipe-separated) that is empty or not in [statusLevels()], and, for
+#'   `thresholds`, a missing `upperInclusive`.
 #' @export
 validateRegistry <- function(name, dt) {
   checkRegistryName(name, "validateRegistry")
@@ -219,6 +224,10 @@ validateRegistry <- function(name, dt) {
       fail("defersToCodeClass is not a disturbanceTypes class: ",
            idList(paste0(key[bad], " = ", dt$defersToCodeClass[bad])))
     }
+  }
+  if (name == "thresholds") {
+    bad <- is.na(dt$upperInclusive)
+    if (any(bad)) fail("upperInclusive must be TRUE or FALSE: ", idList(key[bad]))
   }
   if (name == "zoiRules") {
     bad <- !is.na(dt$zoiM) & dt$zoiM < 0

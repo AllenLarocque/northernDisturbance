@@ -48,3 +48,6 @@
   returns frameworkMetrics rows (a total per unit, 0 for an empty unit, and
   per-type contributions that sum to it); `assignTier()` fills plan tiers
   from the thresholds registry and `calibrated` from the frameworks registry.
+* Thresholds registry: new logical column `upperInclusive`. The Bathurst
+  plan (2019, Tables 3 and 4) words the tiers "< L", "L - U", "> U", so both
+  boundary values are Cautionary (`upperInclusive` TRUE on Cautionary rows).
