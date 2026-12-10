@@ -44,3 +44,7 @@
   geometries are repaired with `terra::makeValid()` (with a message), and
   overrides follow the variant chain like rules (most specific wins).
 * `validateFeatures()` rejects empty geometries, naming their featureIDs.
+* Reporting: `unitMetrics()` clips influence zones to reporting units and
+  returns frameworkMetrics rows (a total per unit, 0 for an empty unit, and
+  per-type contributions that sum to it); `assignTier()` fills plan tiers
+  from the thresholds registry and `calibrated` from the frameworks registry.

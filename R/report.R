@@ -1,0 +1,218 @@
+# Columns of a frameworkMetrics table, in order.
+metricsColumns <- c("run", "scenario", "replicate", "year", "framework", "variant",
+                    "herd", "unit", "type", "metric", "value", "units", "tier",
+                    "calibrated")
+
+#' Disturbance per reporting unit
+#'
+#' Clips the zones of influence of one framework variant (from
+#' [buildInfluence()]) to each reporting unit with [terra::intersect()] and
+#' measures their planar area in km² (`ESRI:102002`, `expanse(transform =
+#' FALSE)`).
+#'
+#' Rows, per unit in the order of `units`:
+#' * one total row: metric `totalDisturbanceKm2`, `type` `NA`. A unit with no
+#'   zones (or an empty `zones` input) gets a total of 0, never a missing row;
+#' * then one row per type with area in the unit, in the row order of `zones`
+#'   (buildInfluence orders them by precedence): metric
+#'   `typeContributionKm2`. A type with no area in a unit has no row there: a
+#'   missing type contributes 0, as in [buildInfluence()], which drops fully
+#'   erased types. Since types are disjoint, the contributions of a unit sum
+#'   to its total (the total is that sum).
+#'
+#' `zones` must hold one row per type, with disjoint types, as
+#' [buildInfluence()] returns them; the call stops on a duplicate type or on
+#' zones that overlap (the sum of the types' areas exceeds the area of their
+#' union), since the total would then count overlap twice.
+#'
+#' `tier` and `calibrated` are `NA`; [assignTier()] fills them.
+#'
+#' @param zones A polygon `SpatVector` in `ESRI:102002` with a `type` column,
+#'   usually from [buildInfluence()]. It may have 0 rows.
+#' @param units A polygon `SpatVector` in `ESRI:102002` with a `unit` column:
+#'   one row per unit, unique non-missing names (the northStudyArea module's
+#'   reporting units).
+#' @param framework,variant The framework variant the zones were built for.
+#' @param year A single whole year.
+#' @param run,scenario Single run and scenario names; `scenario` defaults to
+#'   `run`.
+#' @param replicate A single whole replicate number.
+#' @param herd A single herd name, or `NA`.
+#' @return A `data.table` with the frameworkMetrics columns `run, scenario,
+#'   replicate, year, framework, variant, herd, unit, type, metric, value,
+#'   units, tier, calibrated`; `units` is `"km2"`.
+#' @export
+unitMetrics <- function(zones, units, framework, variant, year, run,
+                        scenario = run, replicate = 1L, herd = NA) {
+  fail <- function(...) stop("unitMetrics: ", ..., call. = FALSE)
+  one <- function(x, nm, na = FALSE) {
+    if (length(x) != 1L || (!na && is.na(x))) fail(nm, " must be a single value")
+  }
+  one(framework, "framework"); one(variant, "variant"); one(run, "run")
+  one(scenario, "scenario"); one(herd, "herd", na = TRUE)
+  whole <- function(x, nm) {
+    if (!is.numeric(x) || length(x) != 1L || is.na(x) || x != round(x)) {
+      fail(nm, " must be a single whole number")
+    }
+  }
+  whole(year, "year"); whole(replicate, "replicate")
+  for (nm in c("zones", "units")) {
+    v <- get(nm)
+    if (!inherits(v, "SpatVector")) fail(nm, " must be a SpatVector")
+    if (!terra::same.crs(v, featureCRS)) {
+      fail(nm, " are not in ", featureCRS, "; project them first")
+    }
+    if (nrow(v) > 0L && terra::geomtype(v) != "polygons") fail(nm, " must be polygons")
+  }
+  if (!"unit" %in% names(units)) fail("units need a unit column")
+  if (!"type" %in% names(zones)) fail("zones need a type column")
+  if (!nrow(units)) fail("units has no rows")
+  un <- as.character(units$unit)
+  if (any(is.na(un) | un == "")) fail("missing unit names in units")
+  if (anyDuplicated(un)) {
+    fail("duplicate unit names: ", idList(unique(un[duplicated(un)])),
+         "; dissolve units by name first")
+  }
+  zt <- as.character(zones$type)
+  if (any(is.na(zt))) fail("zones with a missing type")
+  if (anyDuplicated(zt)) {
+    fail("duplicate types in zones: ", idList(unique(zt[duplicated(zt)])),
+         "; dissolve zones by type first (see buildInfluence())")
+  }
+
+  area <- data.table::data.table(unit = character(0), type = character(0),
+                                 km2 = numeric(0))
+  if (nrow(zones) > 0L) {
+    za <- terra::expanse(zones, unit = "m", transform = FALSE)
+    ua <- terra::expanse(terra::aggregate(zones[, 0]), unit = "m", transform = FALSE)
+    if (sum(za) - ua > 1e-6 * ua + 1e-3) {
+      fail("zones of different types overlap (sum of type areas ", sum(za),
+           " m2 > union ", ua, " m2); types must be disjoint, as from buildInfluence()")
+    }
+    u <- units[, "unit"]
+    u$unit <- un
+    z <- zones[, "type"]
+    z$type <- zt
+    p <- terra::intersect(z, u)
+    if (nrow(p) > 0L) {
+      area <- data.table::data.table(unit = p$unit, type = p$type,
+                                     km2 = terra::expanse(p, unit = "m",
+                                                          transform = FALSE) / 1e6)
+      area <- area[area$km2 > 0]
+      area <- area[, lapply(.SD, sum), by = c("unit", "type"), .SDcols = "km2"]
+    }
+  }
+
+  rows <- lapply(un, function(nm) {
+    a <- area[area$unit == nm]
+    a <- a[order(match(a$type, zt))]
+    data.table::data.table(unit = nm, type = c(NA_character_, a$type),
+                           metric = c("totalDisturbanceKm2",
+                                      rep("typeContributionKm2", nrow(a))),
+                           value = c(sum(a$km2), a$km2))
+  })
+  out <- data.table::rbindlist(rows)
+  out <- data.table::data.table(
+    run = as.character(run), scenario = as.character(scenario),
+    replicate = as.integer(replicate), year = as.integer(year),
+    framework = as.character(framework), variant = as.character(variant),
+    herd = as.character(herd), unit = out$unit, type = out$type,
+    metric = out$metric, value = as.double(out$value), units = "km2",
+    tier = NA_character_, calibrated = NA)
+  out
+}
+
+#' Assign plan tiers to framework metrics
+#'
+#' Fills `tier` for the rows of `variant == "plan"` with metric
+#' `totalDisturbanceKm2` (`type` `NA`) from the thresholds of their framework
+#' and unit: the tier with `lower <= value < upper`. Every other row gets
+#' `tier` `NA`: the thresholds are calibrated to the plan's method only, so
+#' other variants and per-type contributions are not tiered.
+#'
+#' The thresholds of each framework and unit in use must form one ladder:
+#' ordered by `tierOrder`, each tier's `lower` equals the previous tier's
+#' `upper` (no gap or overlap), `lower < upper`, and the last `upper` is
+#' `Inf`. Their `units` must match the rows' `units`. The call stops if a
+#' plan total row has an `NA` value, a unit with no thresholds (never a
+#' silent `NA` tier), or a value below the lowest tier. Thresholds of units
+#' not in `dt` are not checked.
+#'
+#' `calibrated` is set on every row from the frameworks registry row of the
+#' row's `framework` and `variant` (the call stops on a pair not in the
+#' registry). It is not inherited along the variant chain: a child variant
+#' changes the method, so it is calibrated only if its own row says `TRUE`;
+#' an `NA` there gives `FALSE`.
+#'
+#' @param dt A frameworkMetrics `data.frame`, usually from [unitMetrics()].
+#' @param thresholds A thresholds registry (see [registry()]).
+#' @param frameworks A frameworks registry.
+#' @return A copy of `dt` as a `data.table` with `tier` and `calibrated`
+#'   filled.
+#' @export
+assignTier <- function(dt, thresholds = registry("thresholds"),
+                       frameworks = registry("frameworks")) {
+  fail <- function(...) stop("assignTier: ", ..., call. = FALSE)
+  stopifnot(is.data.frame(dt))
+  if (!identical(names(dt), metricsColumns)) {
+    fail("dt columns must be, in order: ", paste(metricsColumns, collapse = ", "))
+  }
+  validateRegistry("thresholds", thresholds)
+  validateRegistry("frameworks", frameworks)
+  out <- data.table::copy(data.table::as.data.table(dt))
+
+  key <- paste(out$framework, out$variant, sep = " / ")
+  fwKey <- paste(frameworks$framework, frameworks$variant, sep = " / ")
+  m <- match(key, fwKey)
+  if (anyNA(m)) {
+    fail("framework/variant not in the frameworks registry: ", idList(unique(key[is.na(m)])))
+  }
+  cal <- frameworks$calibrated[m]
+  data.table::set(out, j = "calibrated", value = !is.na(cal) & cal)
+
+  tier <- rep(NA_character_, nrow(out))
+  plan <- which(out$variant == "plan" & out$metric == "totalDisturbanceKm2" &
+                  is.na(out$type))
+  if (length(plan)) {
+    v <- out$value[plan]
+    if (anyNA(v)) {
+      fail("plan total rows with an NA value (units ", idList(unique(out$unit[plan][is.na(v)])), ")")
+    }
+    fu <- paste(out$framework[plan], out$unit[plan], sep = " / ")
+    thKey <- paste(thresholds$framework, thresholds$unit, sep = " / ")
+    missing <- setdiff(fu, thKey)
+    if (length(missing)) {
+      fail("no thresholds for framework / unit: ", idList(missing),
+           "; add them to the thresholds registry")
+    }
+    for (k in unique(fu)) {
+      th <- thresholds[thKey == k]
+      th <- th[order(th$tierOrder)]
+      if (anyDuplicated(th$tierOrder)) fail("duplicate tierOrder for ", k)
+      if (any(is.na(th$lower) | is.na(th$upper) | th$lower >= th$upper)) {
+        fail("thresholds need lower < upper (", k, ")")
+      }
+      n <- nrow(th)
+      if (n > 1L && any(th$lower[-1] != th$upper[-n])) {
+        fail("thresholds have a gap or overlap between tiers for ", k)
+      }
+      if (!is.infinite(th$upper[n]) || th$upper[n] < 0) {
+        fail("the last tier's upper must be Inf for ", k)
+      }
+      rows <- plan[fu == k]
+      bad <- setdiff(unique(out$units[rows]), th$units)
+      if (length(bad) || data.table::uniqueN(th$units) != 1L) {
+        fail("threshold units (", idList(unique(th$units)), ") do not match metric units (",
+             idList(unique(out$units[rows])), ") for ", k)
+      }
+      val <- out$value[rows]
+      if (any(val < th$lower[1])) {
+        fail("values below the lowest tier for ", k, ": ", idList(val[val < th$lower[1]]))
+      }
+      i <- findInterval(val, th$lower)
+      tier[rows] <- th$tier[i]
+    }
+  }
+  data.table::set(out, j = "tier", value = tier)
+  out
+}
