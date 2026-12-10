@@ -1,0 +1,21 @@
+Package: northernDisturbance
+Title: Typed Disturbance Features and Range-Plan Reporting for Northern Canada
+Version: 0.0.1
+Description: A framework for typed anthropogenic and natural disturbance
+    features in northern Canada: a feature schema, registries of disturbance
+    types and zone-of-influence rules, source adapters, and reporting against
+    caribou range-plan frameworks. Designed to be called from SpaDES modules
+    but usable without them.
+Authors@R: person("Allen", "Larocque", email = "allen.larocque@gmail.com",
+    role = c("aut", "cre"))
+License: GPL-3
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+Imports:
+    data.table,
+    stats,
+    terra,
+    utils
+Suggests:
+    testthat (>= 3.0.0)
+Config/testthat/edition: 3
