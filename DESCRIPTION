@@ -13,7 +13,9 @@ Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
 Imports:
     data.table,
-    terra
+    stats,
+    terra,
+    utils
 Suggests:
     testthat (>= 3.0.0)
 Config/testthat/edition: 3

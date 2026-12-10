@@ -1,0 +1,2 @@
+studyArea,jurisdiction,unitsSource,unitField,crs,resM,source,evidence
+bathurstRAA,NT,cldfRAA,RAA,ESRI:102002,250,https://www.apps.geomatics.gov.nt.ca/arcgis/rest/services/GNWT/BiologicEcologic_LCC/MapServer/114,"Units are the Bathurst CLDF Range Assessment Areas (GNWT layer 114, field RAA, native CRS ESRI:102002), checked live 2026-12-08. resM 250 is a project choice (assumption), not from the source."

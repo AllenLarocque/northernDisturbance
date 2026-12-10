@@ -234,6 +234,7 @@ hasColumnClass <- function(col, cl) {
     character = is.character(col),
     integer = is.integer(col),
     numeric = is.double(col) || is.integer(col),
+    logical = is.logical(col),
     FALSE
   )
 }

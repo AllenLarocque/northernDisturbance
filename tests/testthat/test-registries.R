@@ -1,0 +1,190 @@
+# Small in-memory registries for chain and resolution tests.
+chainFrameworks <- function(parents = c(plan = NA, b = "plan", c = "b")) {
+  data.table::data.table(
+    framework = "fw", variant = names(parents), parentVariant = unname(parents),
+    unitsSource = "units", unitField = "unit", metric = "areaUnionKm2",
+    bufferRule = "byType", mergeRule = "unionPrecedence", fireTreatment = "separate",
+    specialFun = NA_character_, calibrated = TRUE, source = NA_character_,
+    evidence = "test fixture"
+  )
+}
+chainRules <- function() {
+  data.table::data.table(
+    type = c("road", "mine", "road"), framework = "fw",
+    variant = c("plan", "plan", "c"), zoiM = c(1000, 5000, 2000),
+    zoiMaxM = NA_real_, priority = c(2, 1, 2), countsStatus = "active|inactive",
+    source = NA_character_, evidence = "test fixture"
+  )
+}
+
+test_that("registryKeys() names every registry and its key columns", {
+  k <- registryKeys()
+  expect_setequal(names(k), c("studyAreas", "herds", "sources", "typeMaps",
+                              "disturbanceTypes", "zoiRules", "frameworks",
+                              "thresholds"))
+  expect_identical(k$zoiRules, c("type", "framework", "variant"))
+  expect_identical(k$frameworks, c("framework", "variant"))
+})
+
+test_that("every registry CSV loads, is typed, and validates", {
+  for (nm in names(registryKeys())) {
+    dt <- registry(nm)
+    expect_true(data.table::is.data.table(dt), info = nm)
+    expect_identical(names(dt), names(registryColumns(nm)), info = nm)
+    expect_identical(vapply(dt, function(col) class(col)[1], ""),
+                     registryColumns(nm), info = nm)
+    expect_invisible(validateRegistry(nm, dt))
+    expect_true(all(c("source", "evidence") %in% names(dt)), info = nm)
+  }
+})
+
+test_that("header-only registries are 0-row tables with the right classes", {
+  for (nm in c("typeMaps", "disturbanceTypes", "zoiRules", "thresholds")) {
+    dt <- registry(nm)
+    expect_identical(nrow(dt), 0L, info = nm)
+    expect_identical(vapply(dt, function(col) class(col)[1], ""),
+                     registryColumns(nm), info = nm)
+  }
+})
+
+test_that("seeded rows hold the agreed values, with NA for empty fields", {
+  sa <- registry("studyAreas")
+  expect_identical(sa$studyArea, "bathurstRAA")
+  expect_identical(sa$crs, "ESRI:102002")
+  expect_identical(sa$resM, 250)
+
+  fw <- registry("frameworks")
+  row <- fw[framework == "bathurstCLDF" & variant == "plan"]
+  expect_identical(nrow(row), 1L)
+  expect_true(is.na(row$parentVariant))
+  expect_true(is.na(row$specialFun))
+  expect_identical(row$calibrated, TRUE)
+  expect_identical(row$metric, "areaUnionKm2")
+
+  src <- registry("sources")
+  expect_setequal(src$sourceKey, c("cldfRAA", "cldfFootprint", "cldfTotal",
+                                   "ilcLines", "ilcAreas"))
+  expect_true(all(is.na(src$licence)))
+  expect_true(all(startsWith(
+    src$url, "https://www.apps.geomatics.gov.nt.ca/arcgis/rest/services/GNWT/")))
+  expect_identical(src[sourceKey == "ilcLines"]$url, paste0(
+    "https://www.apps.geomatics.gov.nt.ca/arcgis/rest/services/GNWT/",
+    "Environment_LCC/MapServer/213"))
+
+  h <- registry("herds")
+  expect_identical(h$herd, "bathurst")
+  expect_identical(h$frameworks, "bathurstCLDF")
+})
+
+test_that("overrides replace a keyed row and append a new one", {
+  ov <- data.table::data.table(
+    studyArea = c("bathurstRAA", "testArea"), jurisdiction = c("NT", "YT"),
+    unitsSource = "cldfRAA", unitField = "RAA", crs = "ESRI:102002",
+    resM = c(100, 30), source = NA_character_, evidence = "test override"
+  )
+  dt <- registry("studyAreas", overrides = ov)
+  expect_identical(nrow(dt), 2L)
+  expect_identical(dt[studyArea == "bathurstRAA"]$resM, 100)
+  expect_identical(dt[studyArea == "testArea"]$jurisdiction, "YT")
+  # The shipped registry is not changed.
+  expect_identical(registry("studyAreas")$resM, 250)
+})
+
+test_that("overrides with wrong columns error", {
+  ov <- data.table::data.table(studyArea = "x", resM = 1)
+  expect_error(registry("studyAreas", overrides = ov), "columns")
+})
+
+test_that("validateRegistry errors on wrong columns and duplicate keys", {
+  dt <- registry("studyAreas")
+  expect_error(validateRegistry("studyAreas", dt[, -"crs"]), "columns")
+  expect_error(validateRegistry("studyAreas", rbind(dt, dt)),
+               "duplicate key.*bathurstRAA")
+  expect_error(validateRegistry("nope", dt), "unknown registry")
+  rules <- chainRules()
+  expect_error(validateRegistry("zoiRules", rbind(rules, rules[1])),
+               "duplicate key.*road / fw / plan")
+})
+
+test_that("validateRegistry checks zoiRules ranges and countsStatus", {
+  rules <- chainRules()
+  expect_invisible(validateRegistry("zoiRules", rules))
+  bad <- data.table::copy(rules)[1, zoiMaxM := 500]
+  expect_error(validateRegistry("zoiRules", bad), "zoiMaxM < zoiM")
+  bad <- data.table::copy(rules)[2, countsStatus := "active|built"]
+  expect_error(validateRegistry("zoiRules", bad), "countsStatus.*built")
+  ok <- data.table::copy(rules)[1, `:=`(zoiMaxM = 3000, countsStatus = NA_character_)]
+  expect_invisible(validateRegistry("zoiRules", ok))
+})
+
+test_that("variantChain walks from the variant to its root", {
+  fw <- chainFrameworks()
+  expect_identical(variantChain("fw", "c", frameworks = fw), c("c", "b", "plan"))
+  expect_identical(variantChain("fw", "plan", frameworks = fw), "plan")
+  expect_identical(variantChain("bathurstCLDF", "plan"), "plan")
+})
+
+test_that("variantChain errors on a loop and on a missing parent", {
+  loop <- chainFrameworks(c(plan = NA, a = "b", b = "c", c = "a"))
+  expect_error(variantChain("fw", "a", frameworks = loop),
+               "variant chain loops: a -> b -> c -> a")
+  self <- chainFrameworks(c(plan = NA, a = "a"))
+  expect_error(variantChain("fw", "a", frameworks = self), "variant chain loops")
+  orphan <- chainFrameworks(c(plan = NA, b = "gone"))
+  expect_error(variantChain("fw", "b", frameworks = orphan),
+               "unknown parent variant.*gone")
+  expect_error(variantChain("fw", "zzz", frameworks = chainFrameworks()),
+               "unknown variant.*zzz")
+})
+
+test_that("resolveZoiRules: the most specific variant wins per type", {
+  fw <- chainFrameworks()
+  rules <- chainRules()
+  res <- resolveZoiRules("fw", "c", rules = rules, frameworks = fw)
+  expect_identical(nrow(res), 2L)
+  expect_identical(anyDuplicated(res$type), 0L)
+  expect_identical(res[type == "road"]$zoiM, 2000)
+  expect_identical(res[type == "road"]$variant, "c")
+  # The parent's other row comes through unchanged.
+  expect_equal(res[type == "mine"], rules[type == "mine"], ignore_attr = TRUE)
+  # From the root only the plan rows apply.
+  plan <- resolveZoiRules("fw", "plan", rules = rules, frameworks = fw)
+  expect_identical(plan[type == "road"]$zoiM, 1000)
+  # Rules of other frameworks are ignored.
+  other <- data.table::copy(rules)[, framework := "other"]
+  res2 <- resolveZoiRules("fw", "c", rules = rbind(rules, other), frameworks = fw)
+  expect_identical(nrow(res2), 2L)
+})
+
+test_that("resolveZoiRules on the empty seeded registry gives 0 rows", {
+  res <- resolveZoiRules("bathurstCLDF", "plan")
+  expect_identical(nrow(res), 0L)
+  expect_identical(names(res), names(registryColumns("zoiRules")))
+})
+
+test_that("sampleZoi is reproducible, in range, and leaves the RNG untouched", {
+  rules <- data.table::data.table(
+    type = c("a", "b", "c"), zoiM = c(100, 500, 0), zoiMaxM = c(NA, 1500, 10)
+  )
+  set.seed(42)
+  before <- .Random.seed
+  s1 <- sampleZoi(rules, seed = 7)
+  expect_identical(.Random.seed, before)
+  s2 <- sampleZoi(rules, seed = 7)
+  expect_identical(s1$zoiUsedM, s2$zoiUsedM)
+  expect_identical(s1$zoiUsedM[1], 100)
+  expect_true(s1$zoiUsedM[2] >= 500 && s1$zoiUsedM[2] <= 1500)
+  expect_true(s1$zoiUsedM[3] >= 0 && s1$zoiUsedM[3] <= 10)
+  expect_false(identical(sampleZoi(rules, seed = 8)$zoiUsedM, s1$zoiUsedM))
+  expect_false("zoiUsedM" %in% names(rules))
+})
+
+test_that("sampleZoi removes .Random.seed if it did not exist before", {
+  had <- exists(".Random.seed", envir = globalenv(), inherits = FALSE)
+  if (had) saved <- get(".Random.seed", envir = globalenv())
+  on.exit(if (had) assign(".Random.seed", saved, envir = globalenv()))
+  if (had) rm(".Random.seed", envir = globalenv())
+  rules <- data.table::data.table(type = "a", zoiM = 1, zoiMaxM = 2)
+  sampleZoi(rules, seed = 1)
+  expect_false(exists(".Random.seed", envir = globalenv(), inherits = FALSE))
+})

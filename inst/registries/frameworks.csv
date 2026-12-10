@@ -1,0 +1,2 @@
+framework,variant,parentVariant,unitsSource,unitField,metric,bufferRule,mergeRule,fireTreatment,specialFun,calibrated,source,evidence
+bathurstCLDF,plan,,cldfRAA,RAA,areaUnionKm2,byType,unionPrecedence,separate,,TRUE,,"Assumption (no source yet): method of the Bathurst Range Plan CLDF as summarised in project planning. TODO: check every field against the CLDF document before reporting."
