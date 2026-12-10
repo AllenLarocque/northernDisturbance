@@ -12,10 +12,15 @@ License: GPL-3
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
 Imports:
+    curl,
     data.table,
+    jsonlite,
+    reproducible (>= 3.2.1.9095),
     stats,
     terra,
+    tools,
     utils
 Suggests:
-    testthat (>= 3.0.0)
+    testthat (>= 3.0.0),
+    withr
 Config/testthat/edition: 3

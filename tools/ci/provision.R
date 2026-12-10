@@ -18,7 +18,8 @@ options(pkgType = "both", repos = .repos)
 # A package that could not be installed is a failure, not a warning.
 .failed <- FALSE
 withCallingHandlers(
-  Require::Require(c("data.table", "terra", "testthat", "pkgload"), require = FALSE),
+  Require::Require(c("curl", "data.table", "jsonlite", "reproducible (>= 3.2.1.9095)", "terra",
+                     "testthat", "pkgload", "withr"), require = FALSE),
   warning = function(w) {
     if (grepl("could not be installed", conditionMessage(w), fixed = TRUE)) {
       message("PROVISIONING FAILURE: ", conditionMessage(w))
