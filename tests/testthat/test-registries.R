@@ -10,9 +10,9 @@ chainFrameworks <- function(parents = c(plan = NA, b = "plan", c = "b")) {
 }
 chainRules <- function() {
   data.table::data.table(
-    type = c("road", "mine", "road"), framework = "fw",
-    variant = c("plan", "plan", "c"), zoiM = c(1000, 5000, 2000),
-    zoiMaxM = NA_real_, priority = c(2, 1, 2), countsStatus = "active|inactive",
+    type = c("road", "mine", "road", "pad"), framework = "fw",
+    variant = c("plan", "plan", "c", "c"), zoiM = c(1000, 5000, 2000, 300),
+    zoiMaxM = NA_real_, priority = c(2, 1, 2, 3), countsStatus = "active|inactive",
     source = NA_character_, evidence = "test fixture"
   )
 }
@@ -141,19 +141,26 @@ test_that("resolveZoiRules: the most specific variant wins per type", {
   fw <- chainFrameworks()
   rules <- chainRules()
   res <- resolveZoiRules("fw", "c", rules = rules, frameworks = fw)
-  expect_identical(nrow(res), 2L)
+  expect_identical(nrow(res), 3L)
   expect_identical(anyDuplicated(res$type), 0L)
   expect_identical(res[type == "road"]$zoiM, 2000)
   expect_identical(res[type == "road"]$variant, "c")
   # The parent's other row comes through unchanged.
   expect_equal(res[type == "mine"], rules[type == "mine"], ignore_attr = TRUE)
+  # A type defined only in the child variant is included.
+  expect_identical(res[type == "pad"]$zoiM, 300)
+  expect_identical(res[type == "pad"]$variant, "c")
   # From the root only the plan rows apply.
   plan <- resolveZoiRules("fw", "plan", rules = rules, frameworks = fw)
   expect_identical(plan[type == "road"]$zoiM, 1000)
+  expect_setequal(plan$type, c("road", "mine"))
+  # The middle variant b lists nothing, so it inherits the plan rows.
+  b <- resolveZoiRules("fw", "b", rules = rules, frameworks = fw)
+  expect_setequal(b$type, c("road", "mine"))
   # Rules of other frameworks are ignored.
   other <- data.table::copy(rules)[, framework := "other"]
   res2 <- resolveZoiRules("fw", "c", rules = rbind(rules, other), frameworks = fw)
-  expect_identical(nrow(res2), 2L)
+  expect_identical(nrow(res2), 3L)
 })
 
 test_that("resolveZoiRules on the empty seeded registry gives 0 rows", {
@@ -187,4 +194,111 @@ test_that("sampleZoi removes .Random.seed if it did not exist before", {
   rules <- data.table::data.table(type = "a", zoiM = 1, zoiMaxM = 2)
   sampleZoi(rules, seed = 1)
   expect_false(exists(".Random.seed", envir = globalenv(), inherits = FALSE))
+})
+
+test_that("quoted empty CSV fields become NA, so variantChain still works", {
+  f <- tempfile(fileext = ".csv")
+  on.exit(unlink(f))
+  writeLines(c(
+    paste(names(registryColumns("frameworks")), collapse = ","),
+    'fw,plan,"",units,unit,areaUnionKm2,byType,unionPrecedence,separate,"",TRUE,"","test fixture"'
+  ), f)
+  dt <- readRegistryFile("frameworks", f)
+  expect_true(is.na(dt$parentVariant))
+  expect_true(is.na(dt$specialFun))
+  expect_true(is.na(dt$source))
+  expect_identical(variantChain("fw", "plan", frameworks = dt), "plan")
+})
+
+test_that("empty strings in overrides become NA", {
+  ov <- chainFrameworks(c(plan = ""))
+  dt <- registry("frameworks", overrides = ov)
+  expect_true(is.na(dt[framework == "fw"]$parentVariant))
+  expect_identical(variantChain("fw", "plan", frameworks = dt), "plan")
+})
+
+test_that("integer columns in overrides become numeric", {
+  ov <- data.table::data.table(
+    studyArea = "bathurstRAA", jurisdiction = "NT", unitsSource = "cldfRAA",
+    unitField = "RAA", crs = "ESRI:102002", resM = 100L, source = NA_character_,
+    evidence = "test override"
+  )
+  dt <- registry("studyAreas", overrides = ov)
+  expect_identical(dt$resM, 100)
+  r <- data.table::copy(chainRules())[, priority := as.integer(priority)]
+  expect_true(is.integer(r$priority))
+  expect_invisible(validateRegistry("zoiRules", r))
+})
+
+test_that("missing key values error, naming the column", {
+  rules <- chainRules()
+  bad <- data.table::copy(rules)[2, type := NA_character_]
+  expect_error(validateRegistry("zoiRules", bad), "key column type has missing values")
+  bad <- data.table::copy(rules)[1, variant := ""]
+  expect_error(validateRegistry("zoiRules", bad), "key column variant has missing values")
+  ov <- data.table::data.table(
+    studyArea = NA_character_, jurisdiction = "NT", unitsSource = "cldfRAA",
+    unitField = "RAA", crs = "ESRI:102002", resM = 1, source = NA_character_,
+    evidence = "test override"
+  )
+  expect_error(registry("studyAreas", overrides = ov),
+               "key column studyArea has missing values")
+  ov$studyArea <- ""
+  expect_error(registry("studyAreas", overrides = ov),
+               "key column studyArea has missing values")
+})
+
+test_that("duplicate keys compare columns, not pasted strings", {
+  tm <- data.table::data.table(
+    sourceFamily = c("a / b", "a"), sourceType = c("c", "b / c"),
+    type = c("x", "y"), source = NA_character_, evidence = "test fixture"
+  )
+  expect_invisible(validateRegistry("typeMaps", tm))
+  # An override with one of these keys replaces only its own row.
+  dt <- registry("typeMaps", overrides = tm)
+  expect_identical(nrow(dt), 2L)
+  ov <- data.table::copy(tm[1])[, type := "z"]
+  dt2 <- applyOverrides("typeMaps", dt, ov)
+  expect_identical(nrow(dt2), 2L)
+  expect_identical(dt2[sourceFamily == "a / b"]$type, "z")
+  expect_identical(dt2[sourceFamily == "a"]$type, "y")
+  expect_error(validateRegistry("typeMaps", rbind(tm, tm[2])), "duplicate key")
+})
+
+test_that("a row needs source or evidence", {
+  sa <- registry("studyAreas")
+  bad <- data.table::copy(sa)[, `:=`(source = NA_character_, evidence = NA_character_)]
+  expect_error(validateRegistry("studyAreas", bad), "neither source nor evidence")
+  bad <- data.table::copy(sa)[, `:=`(source = "", evidence = "")]
+  expect_error(validateRegistry("studyAreas", bad), "neither source nor evidence")
+  # Every shipped row is sourced or labelled.
+  for (nm in names(registryKeys())) {
+    dt <- registry(nm)
+    expect_false(any(is.na(dt$source) & is.na(dt$evidence)), info = nm)
+  }
+  # Shipped rows without a source say they are assumptions.
+  for (nm in names(registryKeys())) {
+    dt <- registry(nm)
+    ev <- dt$evidence[is.na(dt$source)]
+    expect_true(all(grepl("Assumption", ev)), info = nm)
+  }
+})
+
+test_that("countsStatus with an empty entry errors clearly", {
+  rules <- chainRules()
+  for (cs in c("active||inactive", "|active", "active|", "")) {
+    bad <- data.table::copy(rules)[1, countsStatus := cs]
+    expect_error(validateRegistry("zoiRules", bad), "empty entry", info = cs)
+  }
+})
+
+test_that("variantChain and resolveZoiRules validate their tables", {
+  fw <- chainFrameworks()
+  expect_error(variantChain("fw", "c", frameworks = fw[, -"metric"]), "columns")
+  expect_error(variantChain("fw", "c", frameworks = rbind(fw, fw[3])), "duplicate key")
+  rules <- chainRules()
+  expect_error(resolveZoiRules("fw", "c", rules = rbind(rules, rules[1]),
+                               frameworks = fw), "duplicate key")
+  bad <- data.table::copy(rules)[1, zoiMaxM := 1]
+  expect_error(resolveZoiRules("fw", "c", rules = bad, frameworks = fw), "zoiMaxM")
 })

@@ -78,12 +78,24 @@ checkRegistryName <- function(name, caller) {
 #' @export
 registry <- function(name, overrides = NULL) {
   checkRegistryName(name, "registry")
-  cols <- registryColumns(name)
   path <- system.file("registries", paste0(name, ".csv"),
                       package = "northernDisturbance")
   if (!nzchar(path)) {
     stop("registry: file not found for registry ", name, call. = FALSE)
   }
+  dt <- readRegistryFile(name, path)
+  if (!is.null(overrides)) {
+    dt <- applyOverrides(name, dt, overrides)
+  }
+  validateRegistry(name, dt)
+  dt
+}
+
+# Reads one registry CSV with the registry's column classes.
+readRegistryFile <- function(name, path) {
+  cols <- registryColumns(name)
+  # fread reads a quoted empty field ("") as "", not NA; asColumnClass()
+  # turns it into NA. Avoid embedded (doubled) quotes in evidence text.
   dt <- data.table::fread(path, colClasses = unname(cols),
                           na.strings = c("", "NA"), encoding = "UTF-8")
   if (!identical(names(dt), names(cols))) {
@@ -94,16 +106,16 @@ registry <- function(name, overrides = NULL) {
   for (nm in names(cols)) {
     data.table::set(dt, j = nm, value = asColumnClass(dt[[nm]], cols[[nm]]))
   }
-  if (!is.null(overrides)) {
-    dt <- applyOverrides(name, dt, overrides)
-  }
-  validateRegistry(name, dt)
   dt
 }
 
 # Coerces a column read from CSV, or an all-NA/integer override column, to cl.
+# Empty strings in character columns become NA.
 asColumnClass <- function(col, cl) {
-  if (cl == "character" && is.character(col)) return(col)
+  if (cl == "character" && is.character(col)) {
+    col[!is.na(col) & col == ""] <- NA_character_
+    return(col)
+  }
   if (cl == "numeric" && is.double(col)) return(col)
   if (cl == "logical" && is.logical(col)) return(col)
   if (allNALogical(col) || (cl == "numeric" && is.integer(col))) {
@@ -128,11 +140,10 @@ applyOverrides <- function(name, dt, ov) {
   }
   validateRegistry(name, ov)
   keys <- registryKeys()[[name]]
-  keep <- !keyString(dt, keys) %in% keyString(ov, keys)
-  rbind(dt[keep], ov)
+  rbind(dt[!ov, on = keys], ov)
 }
 
-# One string per row: the key columns joined by " / ".
+# One string per row: the key columns joined by " / ". For messages only.
 keyString <- function(dt, keys) {
   do.call(paste, c(lapply(keys, function(k) dt[[k]]), sep = " / "))
 }
@@ -142,9 +153,11 @@ keyString <- function(dt, keys) {
 #' @param name A registry name, one of `names(registryKeys())`.
 #' @param dt A `data.frame` holding the registry.
 #' @return `dt`, invisibly. Stops on columns that differ from
-#'   [registryColumns()] (names, order or class), a duplicate key, and, for
-#'   `zoiRules`, a negative `zoiM`, `zoiMaxM < zoiM`, or a `countsStatus`
-#'   entry (pipe-separated) not in [statusLevels()].
+#'   [registryColumns()] (names, order or class), a missing (`NA` or empty)
+#'   key value, a duplicate key, a row with neither `source` nor `evidence`
+#'   (an assumption must say so in `evidence`), and, for `zoiRules`, a
+#'   negative `zoiM`, `zoiMaxM < zoiM`, or a `countsStatus` entry
+#'   (pipe-separated) that is empty or not in [statusLevels()].
 #' @export
 validateRegistry <- function(name, dt) {
   checkRegistryName(name, "validateRegistry")
@@ -160,19 +173,35 @@ validateRegistry <- function(name, dt) {
   if (length(wrong)) {
     fail("column class: ", paste0(wrong, " should be ", cols[wrong], collapse = "; "))
   }
+  isMissing <- function(x) is.na(x) | x == ""
   keys <- registryKeys()[[name]]
+  for (k in keys) {
+    bad <- which(isMissing(dt[[k]]))
+    if (length(bad)) {
+      fail("key column ", k, " has missing values (rows ", idList(bad), ")")
+    }
+  }
   key <- keyString(dt, keys)
-  if (anyDuplicated(key)) {
-    fail("duplicate key (", paste(keys, collapse = " / "), "): ",
-         idList(key[duplicated(key)]))
+  dup <- duplicated(data.table::as.data.table(dt)[, keys, with = FALSE])
+  if (any(dup)) {
+    fail("duplicate key (", paste(keys, collapse = " / "), "): ", idList(key[dup]))
+  }
+  bad <- isMissing(dt$source) & isMissing(dt$evidence)
+  if (any(bad)) {
+    fail("rows with neither source nor evidence (label assumptions in evidence): ",
+         idList(key[bad]))
   }
   if (name == "zoiRules") {
     bad <- !is.na(dt$zoiM) & dt$zoiM < 0
     if (any(bad)) fail("zoiM must be >= 0: ", idList(key[bad]))
     bad <- !is.na(dt$zoiMaxM) & (is.na(dt$zoiM) | dt$zoiMaxM < dt$zoiM)
     if (any(bad)) fail("zoiMaxM < zoiM (or zoiM missing): ", idList(key[bad]))
-    entries <- unlist(strsplit(dt$countsStatus[!is.na(dt$countsStatus)], "|",
-                               fixed = TRUE))
+    cs <- dt$countsStatus[!is.na(dt$countsStatus)]
+    empty <- cs == "" | grepl("^\\||\\|\\||\\|$", cs)
+    if (any(empty)) {
+      fail("countsStatus has an empty entry: ", idList(cs[empty]))
+    }
+    entries <- unlist(strsplit(cs, "|", fixed = TRUE))
     unknown <- setdiff(entries, statusLevels())
     if (length(unknown)) {
       fail("countsStatus entries must be in statusLevels(): ", idList(unknown))
@@ -195,6 +224,7 @@ validateRegistry <- function(name, dt) {
 #' @export
 variantChain <- function(framework, variant, frameworks = registry("frameworks")) {
   stopifnot(length(framework) == 1L, length(variant) == 1L)
+  validateRegistry("frameworks", frameworks)
   fw <- frameworks[frameworks$framework == framework, , drop = FALSE]
   if (!variant %in% fw$variant) {
     stop("variantChain: unknown variant ", variant, " of framework ", framework,
@@ -233,6 +263,7 @@ variantChain <- function(framework, variant, frameworks = registry("frameworks")
 #' @export
 resolveZoiRules <- function(framework, variant, rules = registry("zoiRules"),
                             frameworks = registry("frameworks")) {
+  validateRegistry("zoiRules", rules)
   chain <- variantChain(framework, variant, frameworks = frameworks)
   r <- data.table::as.data.table(rules)
   r <- r[r$framework == framework & r$variant %in% chain]
