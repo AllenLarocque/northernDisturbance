@@ -55,9 +55,11 @@ registryColumns <- function(name) {
     # A tier holds lower <= value < upper, or value <= upper when
     # upperInclusive is TRUE; the next tier's lower is then exclusive (see
     # assignTier()).
-    thresholds = c(framework = chr, unit = chr, tier = chr, tierOrder = num,
-                   lower = num, upper = num, upperInclusive = "logical",
-                   units = chr)
+    # metric: the frameworkMetrics metric the thresholds apply to (a unit has
+    # one ladder, for one metric).
+    thresholds = c(framework = chr, unit = chr, metric = chr, tier = chr,
+                   tierOrder = num, lower = num, upper = num,
+                   upperInclusive = "logical", units = chr)
   )
   c(cols, source = chr, evidence = chr)
 }
@@ -169,7 +171,9 @@ keyString <- function(dt, keys) {
 #'   disturbanceTypes registry, and, for `zoiRules`, a
 #'   negative `zoiM`, `zoiMaxM < zoiM`, or a `countsStatus` entry
 #'   (pipe-separated) that is empty or not in [statusLevels()], and, for
-#'   `thresholds`, a missing `upperInclusive` or `tierOrder`, and, for
+#'   `thresholds`, a missing `upperInclusive`, `tierOrder` or `metric`, and, for
+#'   `frameworks`, a `fireTreatment` that is not `separate` or `merged:<N>`
+#'   (N a whole number of years, 1 or more), and, for
 #'   `disturbanceTypes`, a `recoveryRule` that [parseRecoveryRule()] rejects.
 #' @export
 validateRegistry <- function(name, dt) {
@@ -238,6 +242,16 @@ validateRegistry <- function(name, dt) {
     if (any(bad)) fail("upperInclusive must be TRUE or FALSE: ", idList(key[bad]))
     bad <- is.na(dt$tierOrder)
     if (any(bad)) fail("tierOrder is missing: ", idList(key[bad]))
+    bad <- isMissing(dt$metric)
+    if (any(bad)) fail("metric is missing: ", idList(key[bad]))
+  }
+  if (name == "frameworks") {
+    ft <- dt$fireTreatment
+    bad <- !is.na(ft) & ft != "separate" & !grepl("^merged:[1-9][0-9]*$", ft)
+    if (any(bad)) {
+      fail("fireTreatment must be separate or merged:<N> (N whole years): ",
+           idList(paste0(key[bad], " = ", ft[bad])))
+    }
   }
   if (name == "zoiRules") {
     bad <- !is.na(dt$zoiM) & dt$zoiM < 0

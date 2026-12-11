@@ -190,6 +190,101 @@ adaptILC <- function(lines = NULL, areas = NULL, maps = registry("typeMaps"),
   list(features = features, overrides = overrides)
 }
 
+#' Adapt the ECCC boreal caribou disturbance layers
+#'
+#' Turns the GNWT copies of the ECCC human disturbance lines (source
+#' `ecccHumanLines`, layer 181) and polygons (`ecccHumanPolys`, layer 182),
+#' and of the ECCC fire layers, into disturbance features for the
+#' `ecccBoreal` framework.
+#'
+#' Human features: `Class` is mapped to a type with the `eccc` typeMaps
+#' family (unmapped labels stop the call, as in [adaptILC()]); `status` is
+#' `"active"`; `yearOn` is `Year_added` where the layer has that field, else
+#' `HDYR` (a layer with neither stops). Lines get `widthM` 0: the framework's
+#' uniform buffer runs from the centreline (see [buildInfluence()]).
+#'
+#' Fire features (type `fire`, `status` `"active"`): `yearOn` is the first
+#' year of `FIRE_YR_PD` (layer 103, source `ecccFire40`; its leading four
+#' digits, so `"1985-1989"` gives 1985) or `YEAR` (layer 109, source
+#' `ecccFireHistory`).
+#'
+#' @param lines,polys,fire Polygon or line `SpatVector`s (lines for `lines`,
+#'   polygons for `polys` and `fire`), or `NULL`; at least one is needed.
+#'   Human layers need the fields `Class` and `Year_added` or `HDYR`.
+#' @param fireYearField The year field of `fire`: `"FIRE_YR_PD"` or `"YEAR"`.
+#'   `NULL` takes whichever of the two the layer has (`FIRE_YR_PD` first).
+#' @param maps A typeMaps registry; `Class` is mapped with the `eccc` family.
+#' @param sources A sources registry (kept for [runAdapters()]).
+#' @param idField The field holding each feature's unique ID within its
+#'   layer; it becomes `sourceID`. Defaults to `"OBJECTID"`; to verify against
+#'   the live layers.
+#' @return A list of `features` and `overrides` as for [adaptILC()]; the
+#'   overrides table has no rows (the framework's rules apply as they are).
+#'   Stops on missing fields, a missing or empty ID, unmapped `Class` labels,
+#'   an unknown fire year field, or fire years that are not whole numbers.
+#' @export
+adaptECCC <- function(lines = NULL, polys = NULL, fire = NULL,
+                      fireYearField = NULL, maps = registry("typeMaps"),
+                      sources = registry("sources"), idField = "OBJECTID") {
+  caller <- "adaptECCC"
+  if (is.null(lines) && is.null(polys) && is.null(fire)) {
+    stop(caller, ": give at least one of lines, polys and fire", call. = FALSE)
+  }
+  features <- newFeatures()
+  human <- function(v, geom, key) {
+    v <- checkLayer(v, geom, c(idField, "Class"), caller)
+    d <- terra::values(v)
+    checkIDs(d[[idField]], idField, paste0(caller, " (", key, ")"))
+    yf <- intersect(c("Year_added", "HDYR"), names(d))
+    if (!length(yf)) {
+      stop(caller, ": ", key, " needs a Year_added or HDYR field", call. = FALSE)
+    }
+    yr <- asYear(d[[yf[1]]], yf[1], caller)
+    type <- mapSourceTypes(d$Class, "eccc", maps)
+    id <- paste0(key, ":", d[[idField]])
+    attr <- data.table::data.table(
+      featureID = id, type = type, sourceType = as.character(d$Class),
+      status = "active", yearOn = yr, origin = "observed", source = key,
+      sourceID = as.character(d[[idField]]), jurisdiction = "NT")
+    if (geom == "lines") data.table::set(attr, j = "widthM", value = 0)
+    list(attr = attr, v = v, id = id)
+  }
+  for (spec in list(list(lines, "lines", "ecccHumanLines"),
+                    list(polys, "polygons", "ecccHumanPolys"))) {
+    if (is.null(spec[[1]])) next
+    h <- human(spec[[1]], spec[[2]], spec[[3]])
+    features <- addAdapted(h$attr, h$v, h$id, features)
+  }
+  if (!is.null(fire)) {
+    known <- c("FIRE_YR_PD", "YEAR")
+    if (is.null(fireYearField)) {
+      fireYearField <- intersect(known, names(fire))[1]
+    }
+    if (is.na(fireYearField) || !fireYearField %in% known) {
+      stop(caller, ": fire year field must be FIRE_YR_PD or YEAR", call. = FALSE)
+    }
+    key <- if (fireYearField == "YEAR") "ecccFireHistory" else "ecccFire40"
+    v <- checkLayer(fire, "polygons", c(idField, fireYearField), caller)
+    d <- terra::values(v)
+    checkIDs(d[[idField]], idField, paste0(caller, " (", key, ")"))
+    raw <- as.character(d[[fireYearField]])
+    first <- if (fireYearField == "FIRE_YR_PD") sub("^\\s*([0-9]{4}).*$", "\\1", raw) else raw
+    first[!is.na(first) & !grepl("^\\s*[0-9]+(\\.0+)?\\s*$", first)] <- NA
+    bad <- is.na(first) & !is.na(raw) & nzchar(trimws(raw))
+    if (any(bad)) {
+      stop(caller, ": cannot read a year from ", fireYearField, " values: ",
+           idList(unique(raw[bad])), call. = FALSE)
+    }
+    id <- paste0(key, ":", d[[idField]])
+    attr <- data.table::data.table(
+      featureID = id, type = "fire", sourceType = raw, status = "active",
+      yearOn = asYear(as.double(first), fireYearField, caller), origin = "observed",
+      source = key, sourceID = as.character(d[[idField]]), jurisdiction = "NT")
+    features <- addAdapted(attr, v, id, features)
+  }
+  list(features = features, overrides = emptyOverrides())
+}
+
 #' Adapters of sources
 #'
 #' Reads the `adapter` column of the sources registry. Each entry is
@@ -295,11 +390,11 @@ checkLayer <- function(v, geom, fields, caller) {
 }
 
 # Whole-number years as integer; stops on fractional values.
-asYear <- function(x, field) {
+asYear <- function(x, field, caller = "adaptILC") {
   x <- as.double(x)
   bad <- !is.na(x) & x != round(x)
   if (any(bad)) {
-    stop("adaptILC: ", field, " must hold whole years: ", idList(x[bad]), call. = FALSE)
+    stop(caller, ": ", field, " must hold whole years: ", idList(x[bad]), call. = FALSE)
   }
   as.integer(x)
 }

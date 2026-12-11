@@ -56,3 +56,13 @@
   by `validateRegistry()`) and `ageFeatures()` (sets `recovery` and moves a
   fully recovered feature to status `recovered`). `checkRegistryOverrides()`
   is now exported here (modules had five copies).
+* ECCC boreal framework (percent disturbed): `adaptECCC()`,
+  `ecccReferenceMetrics()`; `buildInfluence()` takes `year` and applies the
+  frameworks row's `fireTreatment` (`merged:<N>` window), `bufferRule`
+  (`uniform:<M>`) and `mergeRule` (`unionFire`); `unitMetrics()` writes
+  `humanDisturbedPct`, `fireDisturbedPct` and `totalDisturbedPct` for
+  `percentDisturbed` frameworks; thresholds gain a `metric` column and
+  `assignTier()` tiers every metric that has a ladder. New registry rows:
+  `nt1Boreal`, six `ecccXxx` sources, type `fire`, framework `ecccBoreal`,
+  its zone rules and the NT1 35 percent thresholds. The `eccc` typeMaps rows
+  wait for a live read of GNWT layers 181 and 182.
