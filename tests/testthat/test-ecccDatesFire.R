@@ -233,7 +233,8 @@ test_that("buildInfluence: merged fire without a sources registry is an error", 
   expect_no_error(bi(newFeatures()))
   # Separate: never needed.
   expect_no_error(suppressMessages(
-    buildInfluence(snap, framework = "bathurstCLDF", variant = "plan", year = 2023L)))
+    buildInfluence(snap, framework = "bathurstCLDF", variant = "plan", year = 2023L,
+                   sources = srcs())))
 })
 
 test_that("buildInfluence: a snapshot counts at its vintage, and errors on either side", {

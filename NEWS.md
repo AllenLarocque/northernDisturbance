@@ -140,3 +140,8 @@
   CLDF footprint and the ILC), and lets inventories of different groups
   combine. `buildInfluence(sources = )` runs it first, and `checkFireInputs()`
   now refuses two fire inventories only within one coverage group.
+* Task 20 fix round 1: `buildInfluence()` without `sources` stops when features
+  carry a `source` (it cannot tell alternative inventories apart); the fire
+  sources checked are taken from the input before inventory filtering; the
+  shipped fire layers must stay in distinct inventories of one coverage group
+  under any registry override.

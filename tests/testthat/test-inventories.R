@@ -189,3 +189,73 @@ test_that("checkFireInputs: fire sources of different coverage groups are each c
                                selectedSources = c("ecccFireHistory", "nunavutFire"),
                                fireTreatment = "merged:40"), "nunavutFire coverage is 2000")
 })
+
+# --- Fix round 1 ---------------------------------------------------------------
+test_that("omitting sources never double counts: inventory provenance needs the registry", {
+  fp <- invFeats(c(0, 50000), source = c("cldfFootprint", "ilcAreas"))
+  expect_error(buildInfluence(fp, framework = "bathurstCLDF", variant = "plan"), "sources")
+  ilc <- invFeats(c(0, 50000), source = c("ilcAreas", "ecccHumanPolys"))
+  expect_error(buildInfluence(ilc, framework = "ecccBoreal", variant = "plan", year = 2020L),
+               "sources")
+  # Each single-inventory Phase 1 lane: its features carry a source, so the
+  # inventory cannot be checked without the registry.
+  for (src in c("cldfFootprint", "ilcAreas")) {
+    expect_error(buildInfluence(invFeats(0, src), framework = "bathurstCLDF",
+                                variant = "plan"), "sources")
+    # ... and pass with it.
+    expect_no_error(buildInfluence(invFeats(0, src), framework = "bathurstCLDF",
+                                   variant = "plan", sources = registry("sources")))
+  }
+  # Features with no source (simulated, or hand-built) still need none.
+  expect_no_error(buildInfluence(invFeats(0, NA_character_, origin = "simulated"),
+                                 framework = "bathurstCLDF", variant = "plan"))
+})
+
+test_that("inferred fire selection is taken before inventory filtering", {
+  s <- invSources()
+  s[sourceKey == "ecccFireHistory", `:=`(coverageStart = 2000, coverageEnd = 2024)]
+  fw <- data.table::copy(registry("frameworks"))
+  fw[framework == "ecccBoreal", countsInventories := "ecccHuman2020"]
+  x <- invFeats(c(0, 50000), source = c("ecccHumanPolys", "ecccFireHistory"),
+                type = c("mineActive", "fire"), yearOn = c(2015L, 1990L))
+  run <- function(...) {
+    suppressMessages(buildInfluence(x, framework = "ecccBoreal", variant = "plan",
+                                    year = 2024L, sources = s, frameworks = fw, ...))
+  }
+  # The uncovered fire source is selected whether or not it is named.
+  expect_error(run(selectedSources = "ecccFireHistory"), "ecccFireHistory coverage is 2000")
+  expect_error(run(), "ecccFireHistory coverage is 2000")
+})
+
+test_that("registry overrides cannot let both shipped fire alternatives count", {
+  # Moving ecccFireHistory to another group, or giving it the snapshot's inventory.
+  expect_error(registry("sources", overrides = data.frame(
+    sourceKey = "ecccFireHistory", coverageGroup = "elsewhere")), "ecccFire40.*ecccFireHistory")
+  expect_error(registry("sources", overrides = data.frame(
+    sourceKey = "ecccFireHistory", inventory = "ecccFireSnapshot")), "ecccFire40.*ecccFireHistory")
+  # The same on a hand-built effective registry reaching the checkers.
+  s <- invSources()
+  s[sourceKey == "ecccFireHistory", coverageGroup := "elsewhere"]
+  expect_error(checkInventories(invFeats(0, "ilcAreas"), "bathurstCLDF", "plan",
+                                invFrameworks(), s), "ecccFire40.*ecccFireHistory")
+  # A custom fire inventory in its own group is still fine.
+  ok <- invSources()
+  ok <- rbind(ok, data.table::copy(ok[sourceKey == "ecccFireHistory"])[
+    , `:=`(sourceKey = "ykFire", adapter = NA_character_, inventory = "ykFire",
+           coverageGroup = "ykFireGroup")])
+  expect_no_error(validateRegistry("sources", ok))
+})
+
+test_that("both shipped fire layers selected is refused through the area path too", {
+  s <- invSources()
+  x <- invFeats(c(0, 5000), source = c("ecccFire40", "ecccFireHistory"),
+                type = c("fireSnapshot", "fire"), yearOn = 2024L)
+  expect_error(buildInfluence(x, framework = "ecccBoreal", variant = "plan", year = 2024L,
+                              sources = s, frameworks = invFrameworks()),
+               "ecccFireSnapshot and ecccFireAnnual")
+})
+
+test_that("an old frameworks table without the new columns is refused clearly", {
+  old <- registry("frameworks")[, -c("countsInventories", "countsOrigins")]
+  expect_error(frameworkMethod("bathurstCLDF", "plan", old), "columns must be")
+})

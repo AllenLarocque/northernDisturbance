@@ -75,6 +75,8 @@ checkInventories <- function(features, framework, variant,
   if (!is.data.frame(sources) || !all(need %in% names(sources))) {
     fail("sources must be a sources registry with columns ", paste(need, collapse = ", "))
   }
+  msg <- shippedFirePairProblem(sourceInventories(sources))
+  if (!is.null(msg)) fail("sources: ", msg)
   fw <- frameworkMethod(framework, variant, frameworks)
   split <- function(v) strsplit(v, "|", fixed = TRUE)[[1L]]
   if (is.na(fw$countsInventories) || is.na(fw$countsOrigins)) {

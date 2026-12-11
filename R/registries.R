@@ -359,6 +359,11 @@ validateRegistry <- function(name, dt, unitSets = NULL) {
            idList(vapply(bad, function(i) paste0(i, " in ", paste(grpOf[[i]], collapse = " and ")),
                          "")))
     }
+    # The shipped fire layers describe the same fire: when both are present
+    # they stay in distinct inventories of one coverage group, so no override
+    # lets both count.
+    msg <- shippedFirePairProblem(si)
+    if (!is.null(msg)) fail(msg)
     # Coverage of a fire source is a range of real years.
     b <- yearBounds()
     for (col in c("coverageStart", "coverageEnd")) {
@@ -623,15 +628,13 @@ frameworkMethod <- function(framework, variant, frameworks = registry("framework
     v <- v[!is.na(v)]
     if (length(v)) v[1L] else NA_character_
   }
-  # A registry from before these columns existed has no column: NA.
-  firstOrNA <- function(col) if (col %in% names(fw)) first(col) else NA_character_
   data.table::data.table(
     framework = framework, variant = variant,
     metric = first("metric"), bufferRule = first("bufferRule"),
     mergeRule = first("mergeRule"), fireTreatment = first("fireTreatment"),
     specialFun = first("specialFun"),
-    countsInventories = firstOrNA("countsInventories"),
-    countsOrigins = firstOrNA("countsOrigins"),
+    countsInventories = first("countsInventories"),
+    countsOrigins = first("countsOrigins"),
     methodVerified = isTRUE(fw$methodVerified[1L]),
     zoiScale = 1)
 }
@@ -732,3 +735,17 @@ fireSourceTriples <- data.frame(
   sourceKey = c("ecccFire40", "ecccFireHistory"),
   adapter = c("adaptECCC:fire", "adaptECCCFireHistory:fire"),
   fireKind = c("snapshot", "annual"), stringsAsFactors = FALSE)
+
+# NULL, or why the shipped fire layers (when both are present) are not in
+# distinct inventories of one coverage group. si: sourceInventories().
+shippedFirePairProblem <- function(si) {
+  fk <- si[si$sourceKey %in% fireSourceTriples$sourceKey, , drop = FALSE]
+  if (nrow(fk) == nrow(fireSourceTriples) &&
+      (length(unique(fk$inventory)) < nrow(fk) || length(unique(fk$coverageGroup)) > 1L)) {
+    return(paste0("the shipped fire sources ", idList(fireSourceTriples$sourceKey),
+                  " must stay in distinct inventories of one coverageGroup (they describe ",
+                  "the same fire): ",
+                  idList(paste0(fk$sourceKey, " = ", fk$inventory, " / ", fk$coverageGroup))))
+  }
+  NULL
+}
