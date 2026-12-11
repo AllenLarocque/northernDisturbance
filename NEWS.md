@@ -145,3 +145,56 @@
   sources checked are taken from the input before inventory filtering; the
   shipped fire layers must stay in distinct inventories of one coverage group
   under any registry override.
+
+## Derived status (Task 19)
+
+* Status is derived, not stored. `statusAt(x, year, types)` is the one reader
+  of what a feature was in a year: presence, status, effective type,
+  `entryYear`, `closedYear`, `recovery`, `recoveredYear` and `clockStarted`.
+  It is vectorised (a replay only for features with transitions or an
+  expiry) and does not validate `x`.
+* `disturbanceFeatures` gains a `transitions` table (`transitionColumns()`:
+  `featureID`, `year`, `status`, `type`, `source`). `setStatus(x, featureID,
+  status, year, type = NA, source)` appends to it: it never changes the
+  baseline row or `yearOff`, refuses `recovered`, resurrection after a removal,
+  a year before entry and two different transitions in one year, and is a
+  no-op on an identical retry. `queryFeatures()` keeps the transitions of the
+  kept features and filters `status` on `statusAt()` (with `year`).
+  `mergeFeatures()` (exported) replaces the internal `combineFeatures()`.
+* The `recovery` attribute column is removed; `status` is the baseline status
+  at load. `validateFeatures(upgrade = TRUE)` brings an older object to the
+  current schema (empty transitions, no `recovery`, `NA` `yearBasis`); a row
+  stored recovered with a `yearOff` by the old ageing stops it, naming the
+  features. `ageFeatures()` is removed.
+* `parseRecoveryRule()` needs an anchor: `fixedAge:<N>@yearOn|@closed`,
+  `linear:<N>@yearOn|@closed`. `@closed` starts at an observed or scheduled
+  closure only, never at `yearOn`.
+* `disturbanceTypes` gains `inUse` (`FALSE` for `mineClosed` and `remediation`,
+  which read `inactive`) and `operatingLife` (`fixedLife:<N>` or
+  `fixedLife:<N>><newType>`, parsed by `parseOperatingLife()`; all empty), the
+  life of a simulated feature.
+* `buildInfluence()` requires `year`, takes the whole object (no prefilter),
+  reads status with `statusAt()` (fire features at the fire year), applies
+  `countsStatus` as a join, applies a feature override only while the feature
+  keeps its baseline type, and no longer re-validates `x`. `featuresAtYear()`
+  is a presence filter with the same rule.
+* Shipped `plan` zone-of-influence rules count `active|inactive|recovered`, so
+  an ECCC `mineClosed` feature still counts.
+* `checkRegistryOverrides()` rejects duplicate, empty and `NA` registry names.
+  Public years are whole numbers from 1 to 9999.
+* Task 19 fix round 1: a planned feature enters at its first effective
+  activation; a status-only `active` after an operating-life expiry takes back
+  the pre-expiry type, while `active` on an explicitly set `inUse = FALSE` type
+  is refused ("needs type ="); transitions and operating lives may not cross
+  the fire group; the recovery year is bounded to 9999; a recovery clock never
+  starts before the type that carries the rule, and a re-cut restarts an
+  `@yearOn` clock; `buildInfluence()` refuses a rule that can never count an
+  `inUse = FALSE` type; the legacy stops (recovered or removed rows with a
+  `yearOff`) apply to every legacy schema; a feature loaded recovered has
+  recovery 1; `setStatus()` takes `types` and checks types at write time.
+* Task 19 fix round 2: the "rule can never count" stop checks every rule of
+  the variant on the first call, whatever the year; the transition rules
+  (active on a type not in use, fire-group crossing) always run, in
+  `validateFeatures()`, `mergeFeatures()` (new `types`) and `buildInfluence()`,
+  with the shipped registry when no full table is given; a status-only
+  reactivation in the expiry year no longer moves a `@yearOn` clock.

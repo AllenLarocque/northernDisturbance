@@ -116,11 +116,11 @@ test_that("an unresolved fireTreatment keeps fire; only explicit separate drops 
   x <- mkFeats(c(rect(0, 0, 1000, 1000), rect(5000, 5000, 6000, 6000)),
                c("settlement", "fire"), c(2000L, 1900L), simulated = TRUE)
   z <- buildInfluence(x, rules = rules, framework = "bathurstCLDF", variant = "plan",
-                      frameworks = fw)
+                      frameworks = fw, year = 2020L)
   expect_setequal(z$type, c("settlement", "fire"))
   # Explicit separate (shipped) drops it.
   expect_message(z2 <- buildInfluence(x, rules = rules, framework = "bathurstCLDF",
-                                      variant = "plan"), "fire")
+                                      variant = "plan", year = 2020L), "fire")
   expect_identical(z2$type, "settlement")
 })
 
@@ -176,7 +176,8 @@ test_that("fireTreatment is parsed in one bounded place", {
 thawTypes <- function() {
   registry("disturbanceTypes", overrides = data.frame(
     type = "thawSlump", class = "natural", metricGroup = "human",
-    defaultWidthM = NA_real_, recoveryRule = NA_character_, vegSeverity = NA_real_,
+    defaultWidthM = NA_real_, recoveryRule = NA_character_, inUse = TRUE,
+    operatingLife = NA_character_, vegSeverity = NA_real_,
     vegSeverityBasis = NA_character_, vegPrescription = NA_character_,
     source = NA_character_, evidence = "test fixture"))
 }
@@ -222,19 +223,19 @@ test_that("a counting type absent from disturbanceTypes errors", {
 test_that("separate drops fire before rule matching, with a message", {
   x <- mkFeats(c(rect(0, 0, 1000, 1000), rect(5000, 5000, 6000, 6000)),
                c("settlement", "fire"), c(2000L, 2000L), simulated = TRUE)
-  expect_message(z <- buildInfluence(x, framework = "bathurstCLDF", variant = "plan"),
-                 "fire")
+  expect_message(z <- buildInfluence(x, framework = "bathurstCLDF", variant = "plan",
+                                     year = 2020L), "fire")
   only <- buildInfluence(queryFeatures(x, featureID = "g1"), framework = "bathurstCLDF",
-                         variant = "plan")
+                         variant = "plan", year = 2020L)
   expect_equal(sum(z$area_m2), sum(only$area_m2))
   expect_identical(z$type, "settlement")
 })
 
 test_that("partial overrides: absent columns come from the shipped row, present ones as given", {
   dt <- registry("disturbanceTypes", overrides = data.frame(
-    type = "seismic", recoveryRule = "fixedAge:10"))
+    type = "seismic", recoveryRule = "fixedAge:10@yearOn"))
   shipped <- registry("disturbanceTypes")
-  expect_identical(dt$recoveryRule[dt$type == "seismic"], "fixedAge:10")
+  expect_identical(dt$recoveryRule[dt$type == "seismic"], "fixedAge:10@yearOn")
   expect_identical(dt$class[dt$type == "seismic"], "linear")
   expect_identical(dt$metricGroup[dt$type == "seismic"], "human")
   expect_identical(dt$evidence[dt$type == "seismic"], shipped$evidence[shipped$type == "seismic"])
@@ -242,20 +243,20 @@ test_that("partial overrides: absent columns come from the shipped row, present 
   # A column that is listed overrides on every row, NA included.
   # Start from a known non-missing recoveryRule on two types.
   base <- data.table::copy(shipped)
-  base$recoveryRule[base$type %in% c("seismic", "trail")] <- "fixedAge:20"
+  base$recoveryRule[base$type %in% c("seismic", "trail")] <- "fixedAge:20@closed"
   keep <- applyOverrides("disturbanceTypes", base, data.frame(
     type = "seismic", evidence = "changed"))
-  expect_identical(keep$recoveryRule[keep$type == "seismic"], "fixedAge:20")
+  expect_identical(keep$recoveryRule[keep$type == "seismic"], "fixedAge:20@closed")
   clear <- applyOverrides("disturbanceTypes", base, data.frame(
     type = "seismic", recoveryRule = NA_character_))
   expect_true(is.na(clear$recoveryRule[clear$type == "seismic"]))
-  expect_identical(clear$recoveryRule[clear$type == "trail"], "fixedAge:20")
+  expect_identical(clear$recoveryRule[clear$type == "trail"], "fixedAge:20@closed")
   both <- applyOverrides("disturbanceTypes", base, data.frame(
-    type = c("seismic", "trail"), recoveryRule = c("fixedAge:10", NA)))
+    type = c("seismic", "trail"), recoveryRule = c("fixedAge:10@yearOn", NA)))
   expect_true(is.na(both$recoveryRule[both$type == "trail"]))
-  expect_identical(both$recoveryRule[both$type == "seismic"], "fixedAge:10")
+  expect_identical(both$recoveryRule[both$type == "seismic"], "fixedAge:10@yearOn")
   # Key columns are required; a new key needs every column.
-  expect_error(registry("disturbanceTypes", overrides = data.frame(recoveryRule = "fixedAge:10")),
+  expect_error(registry("disturbanceTypes", overrides = data.frame(recoveryRule = "fixedAge:10@yearOn")),
                "key")
   expect_error(registry("disturbanceTypes", overrides = data.frame(type = "newType",
                                                                     class = "linear")),
@@ -264,7 +265,7 @@ test_that("partial overrides: absent columns come from the shipped row, present 
                                                                     noSuchColumn = 1)),
                "columns")
   expect_error(registry("disturbanceTypes", overrides = data.frame(
-    type = c("seismic", "seismic"), recoveryRule = "fixedAge:10")), "duplicate")
+    type = c("seismic", "seismic"), recoveryRule = "fixedAge:10@yearOn")), "duplicate")
 })
 
 test_that("metricGroup is validated", {

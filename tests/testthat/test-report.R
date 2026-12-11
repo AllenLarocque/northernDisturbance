@@ -228,7 +228,7 @@ test_that("unitMetrics takes buildInfluence() output; units covering it keep all
   x <- addFeatures(newFeatures(), data.frame(featureID = c("f1", "f2"),
                                              type = c("settlement", "mineActive"),
                                              status = "active"), g)
-  z <- buildInfluence(x, framework = "bathurstCLDF", variant = "plan")
+  z <- buildInfluence(x, framework = "bathurstCLDF", variant = "plan", year = 2020L)
   out <- um(z)
   tt <- totals(out)
   expect_equal(sum(tt$value), sum(z$area_m2) / 1e6, tolerance = 1e-9)

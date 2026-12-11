@@ -10,15 +10,24 @@ polyGeom <- function(id = "src:2") {
   v
 }
 featAttr <- function(id, type = "road", status = "active", yearOn = 2000L,
-                     yearOff = NA_integer_, recovery = NA_real_) {
+                     yearOff = NA_integer_) {
   data.table::data.table(
     featureID = id, type = type, sourceType = "Road", status = status,
     yearOn = yearOn, yearOff = yearOff, season = "allYear",
-    widthM = 10, areaHa = NA_real_, recovery = recovery,
+    widthM = 10, areaHa = NA_real_,
     origin = "observed", originModule = NA_character_, source = "src",
     sourceID = sub("^src:", "", id), sourceDate = "2019-01-01",
     jurisdiction = "NT"
   )
+}
+# A disturbanceTypes registry with the fixture types road and mine.
+ftTypes <- function() {
+  registry("disturbanceTypes", data.frame(
+    type = c("road", "mine"), class = "other", metricGroup = "human",
+    defaultWidthM = NA_real_, recoveryRule = NA_character_, inUse = TRUE,
+    operatingLife = NA_character_, vegSeverity = NA_real_,
+    vegSeverityBasis = NA_character_, vegPrescription = NA_character_,
+    source = NA_character_, evidence = "test fixture"))
 }
 twoFeatures <- function() {
   x <- addFeatures(newFeatures(), featAttr("src:1"), lineGeom("src:1"))
@@ -29,13 +38,15 @@ test_that("schema helpers return the agreed vocabularies", {
   cols <- featureColumns()
   expect_identical(names(cols), c(
     "featureID", "type", "sourceType", "status", "yearOn", "yearOff",
-    "season", "widthM", "areaHa", "recovery", "origin", "originModule",
+    "season", "widthM", "areaHa", "origin", "originModule",
     "source", "sourceID", "sourceDate", "yearBasis", "jurisdiction"
   ))
   expect_identical(unname(cols[c("featureID", "yearOn", "yearOff", "widthM",
-                                 "areaHa", "recovery")]),
-                   c("character", "integer", "integer", "numeric", "numeric",
-                     "numeric"))
+                                 "areaHa")]),
+                   c("character", "integer", "integer", "numeric", "numeric"))
+  expect_identical(transitionColumns(),
+                   c(featureID = "character", year = "integer", status = "character",
+                     type = "character", source = "character"))
   expect_identical(statusLevels(), c("proposed", "authorized", "active",
                                      "inactive", "recovered", "removed"))
   expect_identical(seasonLevels(), c("allYear", "winter"))
@@ -55,6 +66,7 @@ test_that("newFeatures() is empty, typed, and in ESRI:102002", {
     expect_identical(names(g), "featureID")
     expect_true(terra::same.crs(g, "ESRI:102002"))
   }
+  expect_identical(x$transitions, emptyTransitions())
   expect_invisible(validateFeatures(x))
 })
 
@@ -131,10 +143,10 @@ test_that("validateFeatures rejects a status outside the vocabulary", {
                "status")
 })
 
-test_that("validateFeatures rejects recovery outside 0-1", {
-  expect_error(addFeatures(newFeatures(), featAttr("src:1", recovery = 1.5),
-                           lineGeom("src:1")),
-               "recovery")
+test_that("recovery is not a schema column (status is derived)", {
+  a <- featAttr("src:1")
+  a$recovery <- 0.5
+  expect_error(addFeatures(newFeatures(), a, lineGeom("src:1")), "not in the schema")
 })
 
 test_that("validateFeatures rejects yearOff before yearOn", {
@@ -176,42 +188,43 @@ test_that("validateFeatures names at most 10 offending featureIDs", {
   expect_match(err, "2 more")
 })
 
-test_that("setStatus to removed sets yearOff", {
-  x <- setStatus(twoFeatures(), "src:1", "removed", 2020L)
-  expect_identical(x$attr[featureID == "src:1", status], "removed")
-  expect_identical(x$attr[featureID == "src:1", yearOff], 2020L)
-  expect_identical(x$attr[featureID == "src:2", yearOff], NA_integer_)
-})
-
-test_that("setStatus to recovered sets yearOff", {
-  x <- setStatus(twoFeatures(), "src:2", "recovered", 2015L)
-  expect_identical(x$attr[featureID == "src:2", status], "recovered")
-  expect_identical(x$attr[featureID == "src:2", yearOff], 2015L)
-})
-
-test_that("setStatus to a present status clears yearOff", {
-  x <- setStatus(twoFeatures(), "src:1", "removed", 2020L)
-  x <- setStatus(x, "src:1", "active")
+test_that("setStatus to removed records a transition and never sets yearOff", {
+  x <- setStatus(twoFeatures(), "src:1", "removed", 2020L, source = "test", types = ftTypes())
+  expect_identical(x$attr[featureID == "src:1", status], "active")
   expect_identical(x$attr[featureID == "src:1", yearOff], NA_integer_)
+  expect_identical(x$transitions$featureID, "src:1")
+  expect_identical(x$transitions$status, "removed")
+  expect_identical(x$transitions$year, 2020L)
+  expect_identical(x$transitions$source, "test")
+  expect_true(is.na(x$transitions$type))
+  expect_identical(featuresAtYear(x, 2020L)$attr$featureID, "src:2")
+  expect_setequal(featuresAtYear(x, 2019L)$attr$featureID, c("src:1", "src:2"))
+})
+
+test_that("setStatus to recovered is refused: it is derived", {
+  expect_error(setStatus(twoFeatures(), "src:2", "recovered", 2015L, source = "test"),
+               "recovered")
 })
 
 test_that("setStatus rejects a non-numeric year with its own error", {
-  expect_error(setStatus(twoFeatures(), "src:1", "removed", "2020"),
-               "setStatus: a single whole year")
+  expect_error(setStatus(twoFeatures(), "src:1", "removed", "2020", source = "test"),
+               "setStatus: year must be a single whole year")
 })
 
 test_that("setStatus rejects unknown featureIDs and statuses", {
   x <- twoFeatures()
-  expect_error(setStatus(x, "src:9", "removed", 2020L), "src:9")
-  expect_error(setStatus(x, "src:1", "observed"), "status")
-  expect_error(setStatus(x, "src:1", "removed"), "year")
+  expect_error(setStatus(x, "src:9", "removed", 2020L, source = "test"), "src:9")
+  expect_error(setStatus(x, "src:1", "observed", 2020L, source = "test"), "status")
+  expect_error(setStatus(x, "src:1", "removed", source = "test"), "year")
 })
 
 test_that("setStatus does not modify its input", {
   x <- twoFeatures()
-  y <- setStatus(x, "src:1", "inactive")
-  expect_identical(x$attr[featureID == "src:1", status], "active")
-  expect_identical(y$attr[featureID == "src:1", status], "inactive")
+  y <- setStatus(x, "src:1", "inactive", 2010L, source = "test", types = ftTypes())
+  expect_identical(nrow(x$transitions), 0L)
+  expect_identical(nrow(y$transitions), 1L)
+  expect_identical(statusAt(y, 2010L, ftTypes())$status[y$attr$featureID == "src:1"],
+                   "inactive")
 })
 
 test_that("queryFeatures filters attributes and geometry together", {
@@ -221,7 +234,8 @@ test_that("queryFeatures filters attributes and geometry together", {
   expect_identical(q$attr$featureID, "src:2")
   expect_equal(nrow(q$lines), 0)
   expect_identical(q$polygons$featureID, "src:2")
-  expect_identical(nrow(queryFeatures(x, status = "removed")$attr), 0L)
+  expect_identical(nrow(queryFeatures(x, status = "removed", year = 2020L,
+                                     types = ftTypes())$attr), 0L)
   expect_identical(queryFeatures(x, featureID = "src:1")$lines$featureID, "src:1")
   expect_identical(nrow(queryFeatures(x)$attr), 2L)
   expect_invisible(validateFeatures(queryFeatures(x, type = "none")))

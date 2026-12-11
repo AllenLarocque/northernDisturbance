@@ -1,19 +1,21 @@
 #' Features on the landscape in a year
 #'
+#' A presence filter: keeps the features that are `present` in `year` by the
+#' rule of [statusAt()] (`yearOn` `NA` or not after `year`, no observed
+#' `yearOff` at or before it, and no `removed` transition at or before it),
+#' with their geometry and transitions. Status is not looked at: that is the
+#' framework's `countsStatus` rule, applied by [buildInfluence()] to the
+#' status from [statusAt()]. [buildInfluence()] takes the whole object, so it
+#' needs no prefilter.
+#'
 #' @param x A `disturbanceFeatures` object.
-#' @param year A single whole year.
-#' @return `x` with the features whose `yearOn` is `NA` or not after `year`,
-#'   and whose `yearOff` is `NA` or after `year`. Status is not looked at:
-#'   that is the framework's `countsStatus` rule (see [buildInfluence()]).
+#' @param year A single whole year from 1 to 9999.
+#' @return `x` with the features present in `year`.
 #' @export
 featuresAtYear <- function(x, year) {
   x <- upgradeFeatures(x)
-  if (!is.numeric(year) || length(year) != 1L || is.na(year) || year != round(year)) {
-    stop("featuresAtYear: year must be a single whole year", call. = FALSE)
-  }
-  a <- x$attr
-  keep <- (is.na(a$yearOn) | a$yearOn <= year) & (is.na(a$yearOff) | a$yearOff > year)
-  queryFeatures(x, featureID = a$featureID[keep])
+  year <- checkYear(year, "featuresAtYear")
+  queryFeatures(x, featureID = x$attr$featureID[presenceAt(x$attr, x$transitions, year)])
 }
 
 #' Zones of influence by type, with precedence
@@ -25,10 +27,15 @@ featuresAtYear <- function(x, year) {
 #' the union of all zones.
 #'
 #' Steps:
-#' 1. Rules: [resolveZoiRules()] for `framework`/`variant`, then
+#' 1. Status: [statusAt()] gives each feature's presence, status and type in
+#'    `year`; fire features (`metricGroup` `fire` in `types`) are evaluated
+#'    at the fire year `F` (`fireYear` if set, else `year`). Features not
+#'    present drop out, and the effective type replaces the baseline type in
+#'    every later step.
+#' 2. Rules: [resolveZoiRules()] for `framework`/`variant`, then
 #'    [sampleZoi()] with `seed`. Every type in `x` needs a rule; the call
 #'    stops otherwise, naming the types (features are never dropped silently).
-#' 2. Features whose `status` is not in their rule's `countsStatus` are
+#'    Features whose status is not in their rule's `countsStatus` are
 #'    dropped: they contribute nothing.
 #' 3. Zone width per feature: the override `zoiM` if the feature's override
 #'    row applies and its `zoiM` is not `NA`; otherwise the rule's
@@ -37,7 +44,9 @@ featuresAtYear <- function(x, year) {
 #'    do: a row applies when its `framework` is `framework` and its `variant`
 #'    is in [variantChain()] of `variant`; per feature, the row of the most
 #'    specific variant wins as a whole (an `NA` in it falls back to the rule,
-#'    not to a parent variant's override).
+#'    not to a parent variant's override). An override applies only while the
+#'    feature's effective type is its baseline type: after a type transition
+#'    the new type's rule applies (with a message counting such overrides).
 #' 4. Footprint: a polygon as it is (invalid geometries, such as a
 #'    self-intersecting "bowtie", are first repaired with
 #'    [terra::makeValid()], which keeps the polygon parts, with a message
@@ -76,10 +85,9 @@ featuresAtYear <- function(x, year) {
 #'   `F - N + 1 ... F` count, where `F` is `fireYear` if set, else `year` (N
 #'   years inclusive: with N 40 and `F` 2019, 1980 is in and 1979 is out). A
 #'   fire feature with no `yearOn` stops the call, since it cannot be placed
-#'   in the window. `year` or `fireYear` is then required, and so is
-#'   `sources` when `x` has fire or `selectedSources` is given: pass the
-#'   features unfiltered by year or status, since [checkFireInputs()] runs
-#'   before any subsetting. An explicit (or inherited) `separate` drops fire features
+#'   in the window. `sources` is then required when `x` has fire or
+#'   `selectedSources` is given: [checkFireInputs()] runs before any
+#'   subsetting. An explicit (or inherited) `separate` drops fire features
 #'   before the rules are matched, with a message. A treatment left `NA` by the
 #'   variant and all its ancestors applies no window and keeps fire (see
 #'   [parseFireTreatment()]).
@@ -98,28 +106,29 @@ featuresAtYear <- function(x, year) {
 #' about 0.4% low). GNWT's reference zones were made in ArcGIS, which stores
 #' true curves, so a higher `quadsegs` is closer to them.
 #'
-#' @param x A `disturbanceFeatures` object. Under `merged:<N>` pass it unfiltered
-#'   by year or status (so [checkFireInputs()] sees every fire feature); other
-#'   frameworks usually pass the result of [featuresAtYear()].
+#' @param x A `disturbanceFeatures` object, whole: not filtered by year or
+#'   status (presence and status are derived here with [statusAt()], and
+#'   [checkFireInputs()] needs every fire feature). It is not validated again:
+#'   validate it once, at load and after each merge ([validateFeatures()]).
 #'   Every geometry set must be in `ESRI:102002`.
 #' @param rules A zoiRules registry (see [registry()]).
 #' @param overrides A feature override table, or `NULL`. Rows for other
 #'   frameworks, for variants outside the variant chain, or for features not
-#'   in `x` are ignored: `x` is usually filtered by [featuresAtYear()], which
-#'   drops features that still have overrides. The caller must therefore
-#'   check the table with [validateOverrides()] against the unfiltered
-#'   features; here only the rows that apply are checked.
+#'   in `x` are ignored. The caller checks the table with
+#'   [validateOverrides()] against the features; here only the rows that
+#'   apply are checked.
 #' @param framework,variant The framework variant to build.
 #' @param seed A single integer seed for [sampleZoi()].
-#' @param types A disturbanceTypes registry, for `defaultWidthM` and
-#'   `metricGroup`.
+#' @param types A disturbanceTypes registry, for `defaultWidthM`,
+#'   `metricGroup` and the status rules of [statusAt()].
 #' @param frameworks A frameworks registry, for the variant chain.
 #' @param quadsegs Segments per quarter circle in [terra::buffer()], a whole
 #'   number >= 1.
-#' @param year The reporting year, a single whole year. Needed only when the
-#'   variant's `fireTreatment` is `merged:<N>` (see below); otherwise ignored.
-#' @param fireYear The year the fire window ends at, or `NA` (the default) for
-#'   `year`. The window is `[fireYear - N + 1, fireYear]` for `merged:<N>`.
+#' @param year The reporting year, a single whole year from 1 to 9999
+#'   (required): status and presence are derived for it.
+#' @param fireYear The year fire is evaluated at, or `NA` (the default) for
+#'   `year`: fire presence and status are read at it, and the window is
+#'   `[fireYear - N + 1, fireYear]` for `merged:<N>`.
 #' @param sources The effective sources registry. [checkFireInputs()] runs
 #'   first, before any status or year subsetting, and stops on fire the
 #'   selected sources do not cover. Required under `merged:<N>` when `x` has
@@ -157,15 +166,31 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
       fail(set, " are not in ", featureCRS, "; project them first")
     }
   }
-  validateFeatures(x)
+  # x is not validated again here (validate once: at load and after merges).
+  if (is.null(year)) {
+    fail("year (the report year) is needed: status and presence are derived for a ",
+         "year (see statusAt())")
+  }
+  year <- checkYear(year, "buildInfluence")
+  if (!(length(fireYear) == 1L && is.na(fireYear))) {
+    fireYear <- checkYear(fireYear, "buildInfluence", "fireYear")
+  }
   fw <- frameworkMethod(framework, variant, frameworks)
   ft <- tryCatch(parseFireTreatment(fw$fireTreatment), error = function(e) {
     fail("framework ", framework, " variant ", variant, ": ", conditionMessage(e))
   })
-  if (!all(c("type", "metricGroup", "defaultWidthM") %in% names(types))) {
-    fail("types needs columns type, metricGroup and defaultWidthM (a disturbanceTypes registry)")
+  if (!all(c("type", "metricGroup", "defaultWidthM", "inUse") %in% names(types))) {
+    fail("types needs columns type, metricGroup, defaultWidthM and inUse (a disturbanceTypes ",
+         "registry)")
   }
   if (!is.data.frame(types)) fail("types must be a disturbanceTypes registry")
+  # The registry rules of the transitions run here too, whatever validation
+  # the caller did: fire membership is fixed by the baseline type (fire checks
+  # and the fire year depend on it), and an active transition on a type not in
+  # use would read inactive without a word.
+  checkTransitionTypes(x$transitions, x$attr, types, function(rule, ids = character(0)) {
+    fail("transitions: ", rule, if (length(ids)) paste0(" (featureIDs ", idList(ids), ")"))
+  })
   # The fire year: the window ends at fireYear when set, else at year.
   fireEnd <- if (length(fireYear) == 1L && is.na(fireYear)) year else fireYear
   # Before any status or year subsetting. A fire window needs the registry
@@ -202,8 +227,40 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
                     allowProvisionalFire = allowProvisionalFire)
   }
   r <- sampleZoi(resolveZoiRules(framework, variant, rules, frameworks), seed)
-  a <- x$attr
   groupOf <- function(type) types$metricGroup[match(type, types$type)]
+  # A type closed by definition (inUse FALSE) reads inactive or recovered, so a
+  # rule that counts neither can never count it. Checked on every rule of the
+  # variant, before any feature is looked at, so a forecast stops at its first
+  # call and not in the year a feature first takes that type.
+  closedTypes <- types$type[!types$inUse %in% TRUE]
+  never <- r$type %in% closedTypes & !is.na(r$countsStatus) &
+    vapply(strsplit(r$countsStatus, "|", fixed = TRUE),
+           function(v) !any(c("inactive", "recovered") %in% v), logical(1))
+  if (any(never)) {
+    fail("zoiRules for types not in use by definition (inUse FALSE) count neither inactive ",
+         "nor recovered, so they can never count: ", idList(r$type[never]), " (framework ",
+         framework, ", variant ", variant, ", rules from variant ",
+         idList(unique(r$variant[never])), "); add inactive or recovered to countsStatus")
+  }
+
+  # Status in the year: fire features at the fire year, the others at year.
+  # One statusAt() call per year, never a per-feature loop.
+  a <- data.table::copy(x$attr)
+  st <- statusAt(x, year, types)
+  baseType <- a$type
+  baseFire <- groupOf(baseType) %in% "fire"
+  if (any(baseFire) && fireEnd != year) {
+    sf <- statusAt(x, fireEnd, types)
+    for (col in c("present", "status", "type")) {
+      v <- st[[col]]
+      v[baseFire] <- sf[[col]][baseFire]
+      data.table::set(st, j = col, value = v)
+    }
+  }
+  data.table::set(a, j = "status", value = st$status)
+  data.table::set(a, j = "type", value = st$type)
+  a <- a[st$present]
+  baseType <- baseType[st$present]
 
   # Explicit separate: fire is not part of this variant's method; drop it first.
   # An unresolved (NA) treatment applies no window and keeps fire.
@@ -214,6 +271,7 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
               "is separate for ", framework, " / ", variant, " (featureIDs ",
               idList(a$featureID[isFire]), ")")
       a <- a[!isFire]
+      baseType <- baseType[!isFire]
     }
   }
 
@@ -227,9 +285,13 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
   if (length(noStatus)) {
     fail("zoiRules rows with no countsStatus for types: ", idList(noStatus))
   }
-  cs <- strsplit(r$countsStatus[ri], "|", fixed = TRUE)
-  counts <- vapply(seq_len(nrow(a)), function(i) a$status[i] %in% cs[[i]], logical(1))
+  # countsStatus as a join on (type, status), not a per-feature loop.
+  cs <- strsplit(r$countsStatus, "|", fixed = TRUE)
+
+  pairs <- paste(rep(r$type, lengths(cs)), unlist(cs), sep = "\r")
+  counts <- paste(a$type, a$status, sep = "\r") %in% pairs
   a <- a[counts]
+  baseType <- baseType[counts]
   checkMetricGroups(types, a$type, fail)
   window <- ft$windowYears
   if (!is.na(window)) {
@@ -244,7 +306,9 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
       fail("fire features with no yearOn cannot be placed in the ",
            window, "-year window (featureIDs ", idList(a$featureID[noYear]), ")")
     }
-    a <- a[!natural | (a$yearOn > fireEnd - window & a$yearOn <= fireEnd)]
+    inWindow <- !natural | (a$yearOn > fireEnd - window & a$yearOn <= fireEnd)
+    a <- a[inWindow]
+    baseType <- baseType[inWindow]
   }
   if (!nrow(a)) return(emptyInfluence())
   ri <- match(a$type, r$type)
@@ -252,6 +316,16 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
   # Overrides for exactly this framework and variant, for features in x.
   chain <- variantChain(framework, variant, frameworks)
   ovr <- matchOverrides(overrides, x, a$featureID, framework, chain, fail)
+  # A feature override is for the feature as loaded: after a type transition
+  # the new type's rule applies.
+  moved <- (!is.na(ovr$zoiM) | !is.na(ovr$priority)) & a$type != baseType
+  if (any(moved)) {
+    message("buildInfluence: ", sum(moved), " feature override(s) not applied: the ",
+            "feature's type changed by a transition, so its new type's rule applies ",
+            "(featureIDs ", idList(a$featureID[moved]), ")")
+    ovr$zoiM[moved] <- NA_real_
+    ovr$priority[moved] <- NA_real_
+  }
   zoi <- ifelse(is.na(ovr$zoiM), r$zoiUsedM[ri], ovr$zoiM)
   zoi[is.na(zoi)] <- 0
   rulePriority <- as.double(r$priority[ri])
@@ -316,6 +390,7 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
     ids <- a$featureID[gt == set]
     if (!length(ids)) next
     g <- featureGeoms(queryFeatures(x, featureID = ids))
+    g$type <- a$type[match(g$featureID, a$featureID)] # the effective type
     rep <- repairGeoms(g, set, dist[match(g$featureID, a$featureID)], quadsegs, fail)
     g <- rep$g
     parts <- list()

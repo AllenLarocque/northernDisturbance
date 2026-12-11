@@ -427,7 +427,7 @@ runAdapters <- function(layers, sources = registry("sources"), ...) {
     args <- stats::setNames(layers[rows$sourceKey], rows$arg)
     extra <- dots[names(dots) %in% names(formals(f))]
     out <- do.call(f, c(args, list(sources = sources), extra))
-    features <- combineFeatures(features, out$features)
+    features <- mergeFeatures(features, out$features)
     overrides <- rbind(overrides, out$overrides)
   }
   validateOverrides(overrides, features)
@@ -524,14 +524,6 @@ addAdapted <- function(attr, v, id, x = newFeatures()) {
   g <- v[, 0]
   g$featureID <- id
   addFeatures(x, attr, g)
-}
-
-# Appends the features of b to a.
-combineFeatures <- function(a, b) {
-  out <- a
-  out$attr <- rbind(a$attr, b$attr)
-  for (set in geomSets) out[[set]] <- rbind(a[[set]], b[[set]])
-  validateFeatures(out)
 }
 
 # TRUE where the typeMaps row of an ILC label defers to a code type of one of
