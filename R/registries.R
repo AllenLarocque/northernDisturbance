@@ -17,7 +17,8 @@ registryKeys <- function() {
     disturbanceTypes = "type",
     zoiRules = c("type", "framework", "variant"),
     frameworks = c("framework", "variant"),
-    thresholds = c("framework", "unit", "metric", "tier")
+    thresholds = c("framework", "unit", "metric", "tier"),
+    generatorMaps = c("type", "geometry")
   )
 }
 
@@ -96,7 +97,14 @@ registryColumns <- function(name) {
     # one ladder, for one metric).
     thresholds = c(framework = chr, unit = chr, metric = chr, tier = chr,
                    tierOrder = num, lower = num, upper = num,
-                   upperInclusive = "logical", units = chr)
+                   upperInclusive = "logical", units = chr),
+    # How a feature type is sent to the anthroDisturbance_Generator
+    # `disturbanceList` (see featuresToDisturbanceList()): the list position
+    # `dataName` / `dataClass`, taken from a geometry set (`lines` or
+    # `polygons`) only. `simulatable`: the out direction may assign this type to
+    # features the generator makes in that class (see disturbanceListToFeatures()).
+    generatorMaps = c(type = chr, geometry = chr, dataName = chr, dataClass = chr,
+                      simulatable = "logical")
   )
   c(cols, source = chr, evidence = chr)
 }
@@ -418,6 +426,30 @@ validateRegistry <- function(name, dt, unitSets = NULL, .partial = FALSE) {
              "fire group (metricGroup fire); an expiry may not move a feature into or out ",
              "of fire")
       }
+    }
+  }
+  if (name == "generatorMaps") {
+    bad <- !dt$geometry %in% c("lines", "polygons")
+    if (any(bad)) {
+      fail("geometry must be lines or polygons (other geometries are never sent): ",
+           idList(key[bad]))
+    }
+    bad <- isMissing(dt$dataName) | isMissing(dt$dataClass) |
+      grepl("/", dt$dataName, fixed = TRUE) | grepl("/", dt$dataClass, fixed = TRUE)
+    if (any(bad)) {
+      fail("dataName and dataClass are needed, without '/': ", idList(key[bad]))
+    }
+    bad <- is.na(dt$simulatable)
+    if (any(bad)) fail("simulatable must be TRUE or FALSE: ", idList(key[bad]))
+    cls <- paste0(dt$dataName, "/", dt$dataClass)
+    nGeom <- tapply(dt$geometry, cls, function(g) length(unique(g)))
+    if (any(nGeom > 1L)) {
+      fail("a class takes one geometry (a SpatVector holds one geometry type): ",
+           idList(names(nGeom)[nGeom > 1L]))
+    }
+    nCls <- tapply(cls, dt$type, function(cl) length(unique(cl)))
+    if (any(nCls > 1L)) {
+      fail("a type maps to one class: ", idList(names(nCls)[nCls > 1L]))
     }
   }
   if (name == "unitSets") {
