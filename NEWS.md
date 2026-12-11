@@ -51,3 +51,8 @@
 * Thresholds registry: new logical column `upperInclusive`. The Bathurst
   plan (2019, Tables 3 and 4) words the tiers "< L", "L - U", "> U", so both
   boundary values are Cautionary (`upperInclusive` TRUE on Cautionary rows).
+* Recovery: `parseRecoveryRule()` (grammar of the disturbanceTypes
+  `recoveryRule` column: empty, `fixedAge:<years>`, `linear:<years>`, checked
+  by `validateRegistry()`) and `ageFeatures()` (sets `recovery` and moves a
+  fully recovered feature to status `recovered`). `checkRegistryOverrides()`
+  is now exported here (modules had five copies).

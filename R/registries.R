@@ -169,7 +169,8 @@ keyString <- function(dt, keys) {
 #'   disturbanceTypes registry, and, for `zoiRules`, a
 #'   negative `zoiM`, `zoiMaxM < zoiM`, or a `countsStatus` entry
 #'   (pipe-separated) that is empty or not in [statusLevels()], and, for
-#'   `thresholds`, a missing `upperInclusive` or `tierOrder`.
+#'   `thresholds`, a missing `upperInclusive` or `tierOrder`, and, for
+#'   `disturbanceTypes`, a `recoveryRule` that [parseRecoveryRule()] rejects.
 #' @export
 validateRegistry <- function(name, dt) {
   checkRegistryName(name, "validateRegistry")
@@ -223,6 +224,13 @@ validateRegistry <- function(name, dt) {
     if (any(bad)) {
       fail("defersToCodeClass is not a disturbanceTypes class: ",
            idList(paste0(key[bad], " = ", dt$defersToCodeClass[bad])))
+    }
+  }
+  if (name == "disturbanceTypes") {
+    for (i in seq_len(nrow(dt))) {
+      tryCatch(parseRecoveryRule(dt$recoveryRule[i]), error = function(e) {
+        fail("recoveryRule of ", key[i], ": ", conditionMessage(e))
+      })
     }
   }
   if (name == "thresholds") {
@@ -351,4 +359,32 @@ sampleZoi <- function(rules, seed) {
   used[ranged] <- stats::runif(sum(ranged), out$zoiM[ranged], out$zoiMaxM[ranged])
   data.table::set(out, j = "zoiUsedM", value = used)
   out
+}
+
+#' Check a list of registry overrides
+#'
+#' Modules take `registryOverrides`: a named list of data tables, named by
+#' registry, passed to [registry()] as `overrides`. This checks the shape
+#' only; [registry()] checks each table.
+#'
+#' @param ov `NULL`, or a named list whose names are in
+#'   `names(registryKeys())`.
+#' @param caller Name used to prefix error messages (usually the module).
+#' @return `ov`, unchanged. Stops if `ov` is not `NULL` or a named list (a
+#'   `data.frame` is not accepted), or has an unknown registry name.
+#' @export
+checkRegistryOverrides <- function(ov, caller = "module") {
+  if (is.null(ov)) return(NULL)
+  known <- names(registryKeys())
+  if (!is.list(ov) || is.data.frame(ov) || is.null(names(ov)) || any(!nzchar(names(ov)))) {
+    stop(caller, ": registryOverrides must be a named list of data.tables, named by ",
+         "registry (", paste(known, collapse = ", "), ")", call. = FALSE)
+  }
+  bad <- setdiff(names(ov), known)
+  if (length(bad)) {
+    stop(caller, ": registryOverrides has unknown registry name(s): ",
+         paste(bad, collapse = ", "), "; one of ", paste(known, collapse = ", "),
+         call. = FALSE)
+  }
+  ov
 }
