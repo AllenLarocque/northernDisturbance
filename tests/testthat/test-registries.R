@@ -52,9 +52,9 @@ test_that("a header-only registry file reads as a 0-row table with the right cla
 
 test_that("seeded rows hold the agreed values, with NA for empty fields", {
   sa <- registry("studyAreas")
-  expect_identical(sa$studyArea, "bathurstRAA")
-  expect_identical(sa$crs, "ESRI:102002")
-  expect_identical(sa$resM, 250)
+  expect_setequal(sa$studyArea, c("bathurstRAA", "nt1Boreal"))
+  expect_identical(sa[studyArea == "bathurstRAA"]$crs, "ESRI:102002")
+  expect_identical(sa[studyArea == "bathurstRAA"]$resM, 250)
 
   fw <- registry("frameworks")
   row <- fw[framework == "bathurstCLDF" & variant == "plan"]
@@ -66,7 +66,9 @@ test_that("seeded rows hold the agreed values, with NA for empty fields", {
 
   src <- registry("sources")
   expect_setequal(src$sourceKey, c("cldfRAA", "cldfFootprint", "cldfTotal",
-                                   "ilcLines", "ilcAreas"))
+                                   "ilcLines", "ilcAreas", "ecccNT1Range",
+                                   "ecccNT1Regions", "ecccHumanLines", "ecccHumanPolys",
+                                   "ecccFire40", "ecccFireHistory"))
   expect_true(all(is.na(src$licence)))
   expect_true(all(startsWith(
     src$url, "https://www.apps.geomatics.gov.nt.ca/arcgis/rest/services/GNWT/")))
@@ -86,11 +88,11 @@ test_that("overrides replace a keyed row and append a new one", {
     resM = c(100, 30), source = NA_character_, evidence = "test override"
   )
   dt <- registry("studyAreas", overrides = ov)
-  expect_identical(nrow(dt), 2L)
+  expect_identical(nrow(dt), 3L)
   expect_identical(dt[studyArea == "bathurstRAA"]$resM, 100)
   expect_identical(dt[studyArea == "testArea"]$jurisdiction, "YT")
   # The shipped registry is not changed.
-  expect_identical(registry("studyAreas")$resM, 250)
+  expect_identical(registry("studyAreas")[studyArea == "bathurstRAA"]$resM, 250)
 })
 
 test_that("overrides with wrong columns error", {
@@ -266,7 +268,7 @@ test_that("integer columns in overrides become numeric", {
     evidence = "test override"
   )
   dt <- registry("studyAreas", overrides = ov)
-  expect_identical(dt$resM, 100)
+  expect_identical(dt[studyArea == "bathurstRAA"]$resM, 100)
   r <- data.table::copy(chainRules())[, priority := as.integer(priority)]
   expect_true(is.integer(r$priority))
   expect_invisible(validateRegistry("zoiRules", r))

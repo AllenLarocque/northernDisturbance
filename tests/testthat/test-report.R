@@ -192,8 +192,8 @@ test_that("assignTier: stops on missing thresholds, bad ranges, unit mismatch", 
 
 test_that("the shipped thresholds cover the RAA labels of layer 114", {
   # cldfRAA (layer 114) labels its units "Area 1" ... "Area 5".
-  th <- registry("thresholds")
-  expect_setequal(unique(th$unit[th$framework == "bathurstCLDF"]),
+  th <- registry("thresholds")[framework == "bathurstCLDF"]
+  expect_setequal(unique(th$unit),
                   paste("Area", 1:5))
   expect_identical(unique(th$units), "km2")
   # Both boundaries belong to Cautionary in every RAA (plan Tables 3 and 4).

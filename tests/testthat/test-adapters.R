@@ -78,7 +78,7 @@ test_that("the shipped typeMaps point only at known disturbance types", {
   expect_true(all(cls %in% registry("disturbanceTypes")$class))
   zr <- registry("zoiRules")
   expect_true(all(zr$type %in% registry("disturbanceTypes")$type))
-  expect_identical(zr[type == "settlement"]$zoiM, 15000)
+  expect_identical(zr[type == "settlement" & framework == "bathurstCLDF"]$zoiM, 15000)
 })
 
 test_that("adaptCLDFFootprint returns features, overrides and seasons", {

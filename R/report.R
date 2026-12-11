@@ -25,6 +25,16 @@ metricsColumns <- c("run", "scenario", "replicate", "year", "framework", "varian
 #' zones that overlap (the sum of the types' areas exceeds the area of their
 #' union), since the total would then count overlap twice.
 #'
+#' For a framework variant whose `metric` in the frameworks registry is
+#' `percentDisturbed` (ECCC boreal), zones of different types may overlap
+#' (fire is kept whole, see [buildInfluence()]) and each unit gets three
+#' total rows (`type` `NA`, `units` `"pct"`), in this order:
+#' `humanDisturbedPct` (union of the zones of types whose class is not
+#' `natural`), `fireDisturbedPct` (union of the zones of `natural` types) and
+#' `totalDisturbedPct` (union of all zones), each as a percentage of the
+#' planar area of the unit polygon in `ESRI:102002`. A unit with no zones
+#' gets 0, never a missing row. There are no per-type rows.
+#'
 #' `tier` and `calibrated` are `NA`; [assignTier()] fills them.
 #'
 #' @param zones A polygon `SpatVector` in `ESRI:102002` with a `type` column,
@@ -38,12 +48,19 @@ metricsColumns <- c("run", "scenario", "replicate", "year", "framework", "varian
 #'   `run`.
 #' @param replicate A single whole replicate number, 1 or more.
 #' @param herd A single herd name, or `NA`.
+#' @param frameworks A frameworks registry, for the variant's `metric`. A
+#'   framework variant not in it is treated as an area metric.
+#' @param types A disturbanceTypes registry, for the class of each type
+#'   (percent metrics only).
 #' @return A `data.table` with the frameworkMetrics columns `run, scenario,
 #'   replicate, year, framework, variant, herd, unit, type, metric, value,
-#'   units, tier, calibrated`; `units` is `"km2"`.
+#'   units, tier, calibrated`; `units` is `"km2"` (`"pct"` for percent
+#'   metrics).
 #' @export
 unitMetrics <- function(zones, units, framework, variant, year, run,
-                        scenario = run, replicate = 1L, herd = NA) {
+                        scenario = run, replicate = 1L, herd = NA,
+                        frameworks = registry("frameworks"),
+                        types = registry("disturbanceTypes")) {
   fail <- function(...) stop("unitMetrics: ", ..., call. = FALSE)
   one <- function(x, nm, na = FALSE) {
     if (length(x) != 1L || (!na && is.na(x))) fail(nm, " must be a single value")
@@ -81,6 +98,20 @@ unitMetrics <- function(zones, units, framework, variant, year, run,
   if (anyDuplicated(zt)) {
     fail("duplicate types in zones: ", idList(unique(zt[duplicated(zt)])),
          "; dissolve zones by type first (see buildInfluence())")
+  }
+
+  fw <- frameworkRow(framework, variant, frameworks)
+  if (identical(fw$metric, "percentDisturbed")) {
+    vals <- percentDisturbed(zones, units, un, zt, types)
+    return(data.table::data.table(
+      run = as.character(run), scenario = as.character(scenario),
+      replicate = as.integer(replicate), year = as.integer(year),
+      framework = as.character(framework), variant = as.character(variant),
+      herd = as.character(herd), unit = rep(un, each = 3L), type = NA_character_,
+      metric = rep(c("humanDisturbedPct", "fireDisturbedPct", "totalDisturbedPct"),
+                   length(un)),
+      value = as.double(vals), units = "pct", tier = NA_character_,
+      calibrated = NA))
   }
 
   area <- data.table::data.table(unit = character(0), type = character(0),
@@ -127,9 +158,10 @@ unitMetrics <- function(zones, units, framework, variant, year, run,
 
 #' Assign plan tiers to framework metrics
 #'
-#' Fills `tier` for the rows of `variant == "plan"` with metric
-#' `totalDisturbanceKm2` (`type` `NA`) from the thresholds of their framework
-#' and unit: the tier with `lower <= value < upper`, or `lower <= value <=
+#' Fills `tier` for the rows of `variant == "plan"` whose metric is one the
+#' thresholds registry has a ladder for (`totalDisturbanceKm2` for the
+#' Bathurst CLDF, `totalDisturbedPct` for ECCC boreal; `type` `NA`) from the
+#' thresholds of their framework, unit and metric: the tier with `lower <= value < upper`, or `lower <= value <=
 #' upper` when its `upperInclusive` is `TRUE`; the next tier's `lower` is
 #' then exclusive. This encodes the plan's wording as data: the Bathurst
 #' Range Plan (2019, Tables 3 and 4) gives Desirable as "< L", Cautionary as
@@ -178,7 +210,7 @@ assignTier <- function(dt, thresholds = registry("thresholds"),
   data.table::set(out, j = "calibrated", value = !is.na(cal) & cal)
 
   tier <- rep(NA_character_, nrow(out))
-  plan <- which(out$variant == "plan" & out$metric == "totalDisturbanceKm2" &
+  plan <- which(out$variant == "plan" & out$metric %in% thresholds$metric &
                   is.na(out$type))
   if (length(plan)) {
     v <- out$value[plan]
@@ -189,11 +221,12 @@ assignTier <- function(dt, thresholds = registry("thresholds"),
       fail("plan total rows with a non-finite value (units ",
            idList(unique(out$unit[plan][!is.finite(v)])), ")")
     }
-    fu <- paste(out$framework[plan], out$unit[plan], sep = " / ")
-    thKey <- paste(thresholds$framework, thresholds$unit, sep = " / ")
+    fu <- paste(out$framework[plan], out$unit[plan], out$metric[plan], sep = " / ")
+    thKey <- paste(thresholds$framework, thresholds$unit, thresholds$metric,
+                   sep = " / ")
     missing <- setdiff(fu, thKey)
     if (length(missing)) {
-      fail("no thresholds for framework / unit: ", idList(missing),
+      fail("no thresholds for framework / unit / metric: ", idList(missing),
            "; add them to the thresholds registry")
     }
     for (k in unique(fu)) {
@@ -342,4 +375,64 @@ cldfReferenceMetrics <- function(total117, raa114, unitField = "RAA",
   }
   data.table::data.table(unit = un, referenceKm2 = unname(km2),
                          referenceTier = allowed[m])
+}
+
+# Percent of each unit covered by the human zones, the fire zones and all
+# zones: a numeric vector, three values per unit (in the order of `un`).
+percentDisturbed <- function(zones, units, un, zt, types) {
+  u <- units[, "unit"]
+  u$unit <- un
+  uArea <- terra::expanse(u, unit = "m", transform = FALSE)
+  natural <- types$class[match(zt, types$type)] %in% "natural"
+  pct <- function(sel) {
+    if (!any(sel) || nrow(zones) == 0L) return(rep(0, length(un)))
+    z <- terra::aggregate(zones[sel, 0])
+    if (nrow(z) == 0L) return(rep(0, length(un)))
+    z$type <- "zone"
+    p <- terra::intersect(z, u)
+    km <- stats::setNames(rep(0, length(un)), un)
+    if (nrow(p) > 0L) {
+      a <- terra::expanse(p, unit = "m", transform = FALSE)
+      s <- tapply(a, p$unit, sum)
+      km[names(s)] <- as.double(s)
+    }
+    unname(km) / uArea * 100
+  }
+  # Rows ordered unit by unit: human, fire, total.
+  as.vector(rbind(pct(!natural), pct(natural), pct(rep(TRUE, length(zt)))))
+}
+
+#' ECCC's own percent disturbed per reporting unit
+#'
+#' The reference for checking our ECCC boreal numbers against ECCC's: the
+#' percentages GNWT's NT1 region layer (layer 97, `ecccNT1Regions`) carries
+#' per region, as a table shaped like the framework's metrics.
+#'
+#' @param units A `SpatVector` (or `data.frame`) with one row per unit, unique
+#'   non-missing names in `unitField`, and the numeric fields `BHDpct` (human
+#'   disturbance), `FFPpct` (fire) and `TDISTpct` (total).
+#' @param unitField The column with the unit names.
+#' @return A `data.table` with `unit`, `humanDisturbedPct`,
+#'   `fireDisturbedPct` and `totalDisturbedPct`, in the row order of `units`.
+#' @export
+ecccReferenceMetrics <- function(units, unitField = "REGION") {
+  fail <- function(...) stop("ecccReferenceMetrics: ", ..., call. = FALSE)
+  d <- if (inherits(units, "SpatVector")) terra::values(units) else units
+  need <- c(unitField, "BHDpct", "FFPpct", "TDISTpct")
+  miss <- setdiff(need, names(d))
+  if (length(miss)) fail("units need the fields: ", paste(miss, collapse = ", "))
+  if (!nrow(d)) fail("units has no rows")
+  un <- as.character(d[[unitField]])
+  if (any(is.na(un) | un == "")) fail("missing unit names in ", unitField)
+  if (anyDuplicated(un)) {
+    fail("duplicate unit names: ", idList(unique(un[duplicated(un)])))
+  }
+  num <- function(f) {
+    x <- d[[f]]
+    if (!is.numeric(x)) fail(f, " must be numeric")
+    as.double(x)
+  }
+  data.table::data.table(unit = un, humanDisturbedPct = num("BHDpct"),
+                         fireDisturbedPct = num("FFPpct"),
+                         totalDisturbedPct = num("TDISTpct"))
 }
