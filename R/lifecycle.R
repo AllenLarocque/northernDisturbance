@@ -43,7 +43,7 @@ parseRecoveryRule <- function(rule) {
 #' @return `x` with `recovery`, `status` and `yearOff` updated.
 #' @export
 ageFeatures <- function(x, year, types = registry("disturbanceTypes")) {
-  stopifnot(inherits(x, "disturbanceFeatures"))
+  x <- upgradeFeatures(x)
   validateRegistry("disturbanceTypes", types)
   present <- featuresAtYear(x, year)$attr
   rows <- present[present$status %in% c("active", "inactive") &

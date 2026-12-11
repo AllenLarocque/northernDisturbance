@@ -203,25 +203,35 @@ adaptILC <- function(lines = NULL, areas = NULL, maps = registry("typeMaps"),
 #' `NA` or the layer has no such field (a layer with neither stops). Lines get `widthM` 0: the framework's
 #' uniform buffer runs from the centreline (see [buildInfluence()]).
 #'
-#' Fire features (type `fire`, `status` `"active"`): `yearOn` is the first
-#' year of `FIRE_YR_PD` (layer 103, source `ecccFire40`; its leading four
-#' digits, so `"1985-1989"` gives 1985) or `YEAR` (layer 109, source
-#' `ecccFireHistory`).
+#' Dates are read strictly. A blank (`NA` or empty) `Year_added` falls back to
+#' `HDYR` per feature, and `HDYR` is parsed only where `Year_added` is blank.
+#' A nonblank value that is not a whole year from 1900 to the current year
+#' stops the call, naming the feature IDs and values. `yearBasis` is `onset`
+#' where `Year_added` gave the year and `detection` where `HDYR` did.
+#'
+#' Fire (layer 103, source `ecccFire40`) is a snapshot of the last 40 years:
+#' its features have type `fireSnapshot` (`status` `"active"`), `yearOn` is
+#' the layer's **vintage** (`coverageEnd` of the source in `sources`; a missing
+#' vintage stops the call), `sourceDate` is the raw `FIRE_YR_PD` period such as
+#' `"1985-1989"`, and `yearBasis` is `vintage`. A missing or unreadable period
+#' stops the call. Annual fire (layer 109) is [adaptECCCFireHistory()].
 #'
 #' @param lines,polys,fire Polygon or line `SpatVector`s (lines for `lines`,
 #'   polygons for `polys` and `fire`), or `NULL`; at least one is needed.
 #'   Human layers need the fields `Class` and `Year_added` or `HDYR`.
-#' @param fireYearField The year field of `fire`: `"FIRE_YR_PD"` or `"YEAR"`.
-#'   `NULL` takes whichever of the two the layer has (`FIRE_YR_PD` first).
+#' @param fireYearField The period field of `fire`: `"FIRE_YR_PD"` (the only
+#'   one this function takes; `NULL` is the same).
 #' @param maps A typeMaps registry; `Class` is mapped with the `eccc` family.
-#' @param sources A sources registry (kept for [runAdapters()]).
+#' @param sources A sources registry; `ecccFire40`'s `coverageEnd` is the
+#'   fire snapshot's vintage.
 #' @param idField The field holding each feature's unique ID within its
 #'   layer; it becomes `sourceID`. Defaults to `"OBJECTID"`; to verify against
 #'   the live layers.
 #' @return A list of `features` and `overrides` as for [adaptILC()]; the
 #'   overrides table has no rows (the framework's rules apply as they are).
 #'   Stops on missing fields, a missing or empty ID, unmapped `Class` labels,
-#'   an unknown fire year field, or fire years that are not whole numbers.
+#'   an invalid date (see above), an unknown fire period field, or a missing
+#'   snapshot vintage.
 #' @export
 adaptECCC <- function(lines = NULL, polys = NULL, fire = NULL,
                       fireYearField = NULL, maps = registry("typeMaps"),
@@ -234,23 +244,22 @@ adaptECCC <- function(lines = NULL, polys = NULL, fire = NULL,
   human <- function(v, geom, key) {
     v <- checkLayer(v, geom, c(idField, "Class"), caller)
     d <- terra::values(v)
-    checkIDs(d[[idField]], idField, paste0(caller, " (", key, ")"))
     yf <- intersect(c("Year_added", "HDYR"), names(d))
     if (!length(yf)) {
       stop(caller, ": ", key, " needs a Year_added or HDYR field", call. = FALSE)
     }
-    # Per feature: Year_added, and HDYR where Year_added is NA.
-    yr <- asYear(d[[yf[1]]], yf[1], caller)
-    for (f in yf[-1]) {
-      yr <- ifelse(is.na(yr), asYear(d[[f]], f, caller), yr)
-    }
-    yr <- as.integer(yr)
-    type <- mapSourceTypes(d$Class, "eccc", maps)
+    if (!nrow(d)) return(NULL)
+    checkIDs(d[[idField]], idField, paste0(caller, " (", key, ")"))
     id <- paste0(key, ":", d[[idField]])
+    # Per feature: Year_added, and HDYR only where Year_added is blank.
+    yr <- yearFromFields(d, yf, id, paste0(caller, " (", key, ")"))
+    basis <- ifelse(is.na(yr$from), NA_character_,
+                    ifelse(yr$from == yf[1] & yf[1] == "Year_added", "onset", "detection"))
+    type <- mapSourceTypes(d$Class, "eccc", maps)
     attr <- data.table::data.table(
       featureID = id, type = type, sourceType = as.character(d$Class),
-      status = "active", yearOn = yr, origin = "observed", source = key,
-      sourceID = as.character(d[[idField]]), jurisdiction = "NT")
+      status = "active", yearOn = yr$year, yearBasis = basis, origin = "observed",
+      source = key, sourceID = as.character(d[[idField]]), jurisdiction = "NT")
     if (geom == "lines") data.table::set(attr, j = "widthM", value = 0)
     list(attr = attr, v = v, id = id)
   }
@@ -258,36 +267,96 @@ adaptECCC <- function(lines = NULL, polys = NULL, fire = NULL,
                     list(polys, "polygons", "ecccHumanPolys"))) {
     if (is.null(spec[[1]])) next
     h <- human(spec[[1]], spec[[2]], spec[[3]])
+    if (is.null(h)) next
     features <- addAdapted(h$attr, h$v, h$id, features)
   }
   if (!is.null(fire)) {
-    known <- c("FIRE_YR_PD", "YEAR")
-    if (is.null(fireYearField)) {
-      fireYearField <- intersect(known, names(fire))[1]
+    if (!is.null(fireYearField) && identical(fireYearField, "YEAR")) {
+      stop(caller, ": annual fire (YEAR, layer 109) is adapted by adaptECCCFireHistory()",
+           call. = FALSE)
     }
-    if (is.na(fireYearField) || !fireYearField %in% known) {
-      stop(caller, ": fire year field must be FIRE_YR_PD or YEAR", call. = FALSE)
+    if (!is.null(fireYearField) && !identical(fireYearField, "FIRE_YR_PD")) {
+      stop(caller, ": fire year field must be FIRE_YR_PD (or YEAR, with adaptECCCFireHistory())",
+           call. = FALSE)
     }
-    key <- if (fireYearField == "YEAR") "ecccFireHistory" else "ecccFire40"
-    v <- checkLayer(fire, "polygons", c(idField, fireYearField), caller)
+    key <- "ecccFire40"
+    vintage <- sourceCoverage(key, sources, "coverageEnd", caller)
+    v <- checkLayer(fire, "polygons", c(idField, "FIRE_YR_PD"), caller)
     d <- terra::values(v)
-    checkIDs(d[[idField]], idField, paste0(caller, " (", key, ")"))
-    raw <- as.character(d[[fireYearField]])
-    first <- if (fireYearField == "FIRE_YR_PD") sub("^\\s*([0-9]{4}).*$", "\\1", raw) else raw
-    first[!is.na(first) & !grepl("^\\s*[0-9]+(\\.0+)?\\s*$", first)] <- NA
-    bad <- is.na(first) & !is.na(raw) & nzchar(trimws(raw))
-    if (any(bad)) {
-      stop(caller, ": cannot read a year from ", fireYearField, " values: ",
-           idList(unique(raw[bad])), call. = FALSE)
-    }
-    id <- paste0(key, ":", d[[idField]])
-    attr <- data.table::data.table(
-      featureID = id, type = "fire", sourceType = raw, status = "active",
-      yearOn = asYear(as.double(first), fireYearField, caller), origin = "observed",
-      source = key, sourceID = as.character(d[[idField]]), jurisdiction = "NT")
-    features <- addAdapted(attr, v, id, features)
+    if (nrow(d)) features <- adaptSnapshot(d, v, key, vintage, idField, caller, features)
   }
   list(features = features, overrides = emptyOverrides())
+}
+
+# The fireSnapshot features of a non-empty layer-103 table.
+adaptSnapshot <- function(d, v, key, vintage, idField, caller, features) {
+  {
+    checkIDs(d[[idField]], idField, paste0(caller, " (", key, ")"))
+    id <- paste0(key, ":", d[[idField]])
+    rawField <- as.character(d$FIRE_YR_PD)
+    raw <- trimws(rawField)
+    # The period is "<first>-<last>" or one year; both ends are real years.
+    ends <- regmatches(raw, regexec("^([0-9]{4})(?:\\s*-\\s*([0-9]{4}))?$", raw))
+    first <- suppressWarnings(as.integer(vapply(ends, function(m) m[2L] %||% NA_character_, "")))
+    last <- suppressWarnings(as.integer(vapply(ends, function(m) {
+      if (length(m) < 3L || !nzchar(m[3L])) m[2L] %||% NA_character_ else m[3L]
+    }, "")))
+    blank <- is.na(d$FIRE_YR_PD) | !nzchar(raw)
+    if (any(blank)) {
+      stop(caller, ": FIRE_YR_PD is missing for fire records: ", idList(id[blank]),
+           "; a fire record needs its period", call. = FALSE)
+    }
+    b <- yearBounds()
+    bad <- is.na(first) | first < b[1] | last > b[2] | last < first
+    if (any(bad)) {
+      stop(caller, ": FIRE_YR_PD must be <year> or <first>-<last> within ", b[1], " to ",
+           b[2], ", not: ", idList(paste0(id[bad], " = ", raw[bad])), call. = FALSE)
+    }
+    attr <- data.table::data.table(
+      featureID = id, type = "fireSnapshot", sourceType = raw, status = "active",
+      yearOn = rep(as.integer(vintage), length(id)), origin = "observed",
+      source = key, sourceID = as.character(d[[idField]]), sourceDate = rawField,
+      yearBasis = "vintage", jurisdiction = "NT")
+    addAdapted(attr, v, id, features)
+  }
+}
+
+#' Adapt the ECCC annual fire history layer
+#'
+#' Turns the GNWT copy of the ECCC fire history (source `ecccFireHistory`,
+#' layer 109) into `fire` features: `status` `"active"`, `yearOn` the
+#' record's `YEAR`, `yearBasis` `onset`. Every record must have a whole year
+#' from 1900 to the current year; a missing or invalid year stops the call,
+#' naming the feature IDs and values (a fire is never left undated).
+#'
+#' @param fire A polygon `SpatVector` with the ID field and `yearField`.
+#' @param sources A sources registry (kept for [runAdapters()]; the coverage of
+#'   this source is checked by [checkFireInputs()]).
+#' @param yearField The year field, `"YEAR"` by default.
+#' @param idField The field holding each feature's unique ID within its layer;
+#'   it becomes `sourceID`. Defaults to `"OBJECTID"`.
+#' @return A list of `features` and `overrides` (no rows) as for [adaptECCC()].
+#' @export
+adaptECCCFireHistory <- function(fire, sources = registry("sources"),
+                                 yearField = "YEAR", idField = "OBJECTID") {
+  caller <- "adaptECCCFireHistory"
+  key <- "ecccFireHistory"
+  v <- checkLayer(fire, "polygons", c(idField, yearField), caller)
+  d <- terra::values(v)
+  if (!nrow(d)) return(list(features = newFeatures(), overrides = emptyOverrides()))
+  checkIDs(d[[idField]], idField, paste0(caller, " (", key, ")"))
+  id <- paste0(key, ":", d[[idField]])
+  blank <- is.na(d[[yearField]]) | !nzchar(trimws(as.character(d[[yearField]])))
+  if (any(blank)) {
+    stop(caller, ": ", yearField, " is missing for fire records: ", idList(id[blank]),
+         "; a fire record needs its year", call. = FALSE)
+  }
+  yr <- asYear(d[[yearField]], yearField, caller, ids = id, bounds = yearBounds())
+  attr <- data.table::data.table(
+    featureID = id, type = "fire", sourceType = as.character(d[[yearField]]),
+    status = "active", yearOn = yr, yearBasis = "onset", origin = "observed",
+    source = key, sourceID = as.character(d[[idField]]), jurisdiction = "NT")
+  list(features = addAdapted(attr, v, id, newFeatures()), overrides = emptyOverrides())
 }
 
 #' Adapters of sources
@@ -394,14 +463,49 @@ checkLayer <- function(v, geom, fields, caller) {
   v
 }
 
-# Whole-number years as integer; stops on fractional values.
-asYear <- function(x, field, caller = "adaptILC") {
-  x <- as.double(x)
-  bad <- !is.na(x) & x != round(x)
-  if (any(bad)) {
-    stop(caller, ": ", field, " must hold whole years: ", idList(x[bad]), call. = FALSE)
+# Whole-number years as integer; stops on fractional values. With `bounds`
+# (c(lower, upper)) and `ids`, a blank value (NA, or empty text) is NA and any
+# other value that is not a whole year within the bounds stops the call,
+# naming the IDs and the values.
+asYear <- function(x, field, caller = "adaptILC", ids = NULL, bounds = NULL) {
+  if (is.null(bounds)) {
+    x <- as.double(x)
+    bad <- !is.na(x) & x != round(x)
+    if (any(bad)) {
+      stop(caller, ": ", field, " must hold whole years: ", idList(x[bad]), call. = FALSE)
+    }
+    return(as.integer(x))
   }
-  as.integer(x)
+  if (is.null(ids)) ids <- seq_along(x)
+  txt <- trimws(as.character(x))
+  blank <- is.na(x) | is.na(txt) | !nzchar(txt)
+  num <- suppressWarnings(as.double(txt))
+  bad <- !blank & (!is.finite(num) | num != round(num) | num < bounds[1] | num > bounds[2])
+  if (any(bad)) {
+    stop(caller, ": ", field, " must hold whole years from ", bounds[1], " to ",
+         bounds[2], ", not: ", idList(paste0(ids[bad], " = ", txt[bad])), call. = FALSE)
+  }
+  num[blank] <- NA_real_
+  as.integer(num)
+}
+
+# The years an ECCC date field may hold: 1900 to the current year.
+yearBounds <- function() c(1900L, as.integer(format(Sys.Date(), "%Y")))
+
+# The year of each row from the first of `fields` that is not blank there; a
+# later field is parsed only where every earlier one is blank. Returns the
+# year and the field it came from (NA where all are blank).
+yearFromFields <- function(d, fields, ids, caller) {
+  year <- rep(NA_integer_, nrow(d))
+  from <- rep(NA_character_, nrow(d))
+  for (f in fields) {
+    todo <- is.na(year)
+    if (!any(todo)) break
+    y <- asYear(d[[f]][todo], f, caller, ids = ids[todo], bounds = yearBounds())
+    year[todo] <- y
+    from[which(todo)[!is.na(y)]] <- f
+  }
+  list(year = year, from = from)
 }
 
 # Attribute rows shared by ILC lines and areas.
@@ -482,4 +586,23 @@ quoteLabels <- function(x) {
 sourceUrl <- function(key, sources) {
   u <- sources$url[sources$sourceKey == key]
   if (length(u) == 1L && !is.na(u)) u else key
+}
+
+# One coverage value (coverageStart or coverageEnd) of a source; stops with the
+# source named when it is missing.
+sourceCoverage <- function(key, sources, col, caller) {
+  v <- sources[[col]][match(key, sources$sourceKey)]
+  if (length(v) && !is.na(v)) {
+    b <- yearBounds()
+    if (!is.finite(v) || v != round(v) || v < b[1] || v > b[2]) {
+      stop(caller, ": ", col, " of source ", key, " must be a whole year from ", b[1],
+           " to ", b[2], ", not ", v, call. = FALSE)
+    }
+  }
+  if (!length(v) || is.na(v)) {
+    stop(caller, ": source ", key, " has no ", col, if (col == "coverageEnd") " (the snapshot vintage)",
+         " in the sources registry; fill it from the layer's metadata, never from its records",
+         call. = FALSE)
+  }
+  v
 }

@@ -109,3 +109,26 @@
 * `assignTier(unitSets = NULL)` is the same as the default; the one effective
   unitSets table is validated before it checks `frameworkUnits` and `units`,
   as `validateRegistry()` does for `frameworkUnits` and `studyAreas`.
+* ECCC dates and fire (Task 21): `adaptECCC()` reads dates strictly (a blank
+  `Year_added` falls back to `HDYR` per feature and only there; a nonblank
+  value that is not a whole year from 1900 to the current year stops the call,
+  naming IDs and values). New feature column `yearBasis` (`onset`, `detection`,
+  `vintage`, `NA`). Layer 103 gives `fireSnapshot` features dated at the
+  source vintage (`sources$coverageEnd`) with the raw period in `sourceDate`;
+  layer 109 is `adaptECCCFireHistory()`. The sources registry gains
+  `coverageStart`, `coverageEnd` and `fireKind` (empty until read from the
+  live layers). `checkFireInputs()` (called first by `buildInfluence()`, which
+  gains `fireYear`, `sources`, `selectedSources` and `allowProvisionalFire`)
+  stops on fire the selected sources do not cover.
+* Task 21 fix round: `buildInfluence()` requires `sources` under `merged:<N>`
+  when `x` has fire or `selectedSources` is given; the fire adapters accept
+  zero-row layers; `fireKind` must match the fire adapter (`adaptECCC:fire`
+  snapshot, `adaptECCCFireHistory:fire` annual); fire coverage and snapshot
+  vintages must be whole years from 1900 to the current year; feature objects
+  from before `yearBasis` are upgraded at the entry points; `sourceDate` keeps
+  the raw period.
+* Task 21 fix round 2: the shipped fire sources keep their `fireKind` whatever
+  an override does to their adapter field; `checkFireInputs()` no longer
+  upgrades the feature schema; the snapshot `sourceType` stays trimmed.
+* Task 21 fix round 3: a source's (key, adapter, fireKind) must be an allowed
+  combination; swapping the shipped fire adapters and kinds is rejected.

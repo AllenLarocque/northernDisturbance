@@ -6,13 +6,17 @@
 #'
 #' Rules: the object structure; the attribute columns and their classes; a
 #' non-empty, unique `featureID`; `status` in [statusLevels()]; `season` in
-#' [seasonLevels()] or `NA`; `recovery` in 0-1 or `NA`; `yearOff` not before
+#' [seasonLevels()] or `NA`; `recovery` in 0-1 or `NA`; `yearBasis` `onset`, `detection`, `vintage` or `NA`; `yearOff` not before
 #' `yearOn`; each geometry set in `ESRI:102002`, of its own geometry type,
 #' with a single `featureID` column and no empty geometry; every attribute
 #' row has exactly one geometry and every geometry has an attribute row; and,
 #' if `types` is given, `type` is one of them.
 #'
-#' @param x A `disturbanceFeatures` object.
+#' @param x A `disturbanceFeatures` object in the current schema. This check is
+#'   strict: an object made before `yearBasis` existed fails it. The package's
+#'   own functions upgrade such objects when they process them (`NA` basis);
+#'   to validate one first, pass it through [queryFeatures()] or [addFeatures()]
+#'   with no change.
 #' @param types Optional allowed values of `type`: a character vector, or a
 #'   `data.frame` with a `type` column (such as a disturbance-type registry).
 #' @return `x`, invisibly.
@@ -65,6 +69,11 @@ validateFeatures <- function(x, types = NULL) {
   }
   bad <- !is.na(a$recovery) & (a$recovery < 0 | a$recovery > 1)
   if (any(bad)) fail("recovery must be NA or within 0-1", id[bad])
+  bad <- !is.na(a$yearBasis) & !a$yearBasis %in% yearBasisLevels()
+  if (any(bad)) {
+    fail(paste0("yearBasis must be NA or one of ",
+                paste(yearBasisLevels(), collapse = ", ")), id[bad])
+  }
   bad <- !is.na(a$yearOn) & !is.na(a$yearOff) & a$yearOff < a$yearOn
   if (any(bad)) fail("yearOff is before yearOn", id[bad])
 
@@ -159,3 +168,6 @@ emptyGeoms <- function(g) {
   gm <- terra::geom(g)
   seq_len(nrow(g)) %in% gm[is.nan(gm[, "x"]), "geom"]
 }
+
+# The allowed values of yearBasis (see featureColumns()).
+yearBasisLevels <- function() c("onset", "detection", "vintage")
