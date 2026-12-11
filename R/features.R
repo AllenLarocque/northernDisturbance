@@ -249,9 +249,11 @@ addFeatures <- function(x, attr, geom) {
 #' merge, so callers need not validate it again.
 #'
 #' @param a,b `disturbanceFeatures` objects.
+#' @param types Passed to [validateFeatures()]: the effective disturbanceTypes
+#'   registry, or `NULL` for the shipped one in the transition rules.
 #' @return A `disturbanceFeatures` object with the features of both.
 #' @export
-mergeFeatures <- function(a, b) {
+mergeFeatures <- function(a, b, types = NULL) {
   stopifnot(inherits(a, "disturbanceFeatures"), inherits(b, "disturbanceFeatures"))
   a <- upgradeFeatures(a)
   b <- upgradeFeatures(b)
@@ -259,7 +261,7 @@ mergeFeatures <- function(a, b) {
   out$attr <- rbind(a$attr, b$attr)
   for (set in geomSets) out[[set]] <- rbind(a[[set]], b[[set]])
   out$transitions <- rbind(a$transitions, b$transitions)
-  validateFeatures(out)
+  validateFeatures(out, types = types)
 }
 
 #' Record a dated status or type change

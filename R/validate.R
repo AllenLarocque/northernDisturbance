@@ -36,6 +36,10 @@
 #'   it, with the same stop on rows stored recovered by the old ageing.
 #' @param types Optional allowed values of `type`: a character vector, or a
 #'   `data.frame` with a `type` column (such as a disturbance-type registry).
+#'   The transition rules that need the registry (inUse, fire group) always
+#'   run: with the table given, or else (`NULL`, a character vector, or a
+#'   table without `inUse` and `metricGroup`) with the shipped registry. Pass
+#'   the effective registry when the project adds or changes types.
 #' @param upgrade `TRUE` to bring an object of an older schema to the current
 #'   one first: an empty transitions table is added, the `recovery` column is
 #'   dropped and a missing `yearBasis` becomes `NA`. A row with status
@@ -148,6 +152,8 @@ checkTransitions <- function(tr, a, fail, types = NULL) {
     types
   }
   if (is.data.frame(types)) types <- types[["type"]]
+  # Without the registry table, the shipped one (read only when needed).
+  if (is.null(reg) && is.data.frame(tr) && nrow(tr)) reg <- registry("disturbanceTypes")
   stopRule <- function(rule, ids = character(0)) {
     if (length(ids)) {
       rule <- paste0(rule, " (", length(unique(ids)), " features): ", idList(ids))
@@ -225,7 +231,8 @@ checkTransitionTypes <- function(tr, a, reg, stopRule) {
   base <- a$type[match(tr$featureID, a$featureID)]
   unknown <- setdiff(c(base, tr$type[!is.na(tr$type)]), reg$type)
   if (length(unknown)) {
-    stopRule(paste0("type(s) ", idList(unknown), " not in the disturbanceTypes registry"),
+    stopRule(paste0("type(s) ", idList(unknown), " not in the disturbanceTypes registry; ",
+                    "pass the effective registry as types ="),
              tr$featureID[base %in% unknown | tr$type %in% unknown])
   }
   bad <- !is.na(tr$type) & isFire(tr$type) != isFire(base)

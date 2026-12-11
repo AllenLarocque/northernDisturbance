@@ -179,23 +179,18 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
   ft <- tryCatch(parseFireTreatment(fw$fireTreatment), error = function(e) {
     fail("framework ", framework, " variant ", variant, ": ", conditionMessage(e))
   })
-  if (!all(c("type", "metricGroup", "defaultWidthM") %in% names(types))) {
-    fail("types needs columns type, metricGroup and defaultWidthM (a disturbanceTypes registry)")
+  if (!all(c("type", "metricGroup", "defaultWidthM", "inUse") %in% names(types))) {
+    fail("types needs columns type, metricGroup, defaultWidthM and inUse (a disturbanceTypes ",
+         "registry)")
   }
   if (!is.data.frame(types)) fail("types must be a disturbanceTypes registry")
-  # Fire membership is fixed by the baseline type (fire checks and the fire
-  # year depend on it): a transition that crosses the fire group is refused.
-  trx <- x$transitions
-  if (nrow(trx) && any(!is.na(trx$type))) {
-    fireOf <- function(t) types$metricGroup[match(t, types$type)] %in% "fire"
-    crossed <- !is.na(trx$type) &
-      fireOf(trx$type) != fireOf(x$attr$type[match(trx$featureID, x$attr$featureID)])
-    if (any(crossed)) {
-      fail("a transition changes the fire group (metricGroup fire) of a feature's baseline ",
-           "type (featureIDs ", idList(trx$featureID[crossed]), "); fire comes from fire ",
-           "inputs, not from transitions")
-    }
-  }
+  # The registry rules of the transitions run here too, whatever validation
+  # the caller did: fire membership is fixed by the baseline type (fire checks
+  # and the fire year depend on it), and an active transition on a type not in
+  # use would read inactive without a word.
+  checkTransitionTypes(x$transitions, x$attr, types, function(rule, ids = character(0)) {
+    fail("transitions: ", rule, if (length(ids)) paste0(" (featureIDs ", idList(ids), ")"))
+  })
   # The fire year: the window ends at fireYear when set, else at year.
   fireEnd <- if (length(fireYear) == 1L && is.na(fireYear)) year else fireYear
   # Before any status or year subsetting. A fire window needs the registry
@@ -233,6 +228,20 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
   }
   r <- sampleZoi(resolveZoiRules(framework, variant, rules, frameworks), seed)
   groupOf <- function(type) types$metricGroup[match(type, types$type)]
+  # A type closed by definition (inUse FALSE) reads inactive or recovered, so a
+  # rule that counts neither can never count it. Checked on every rule of the
+  # variant, before any feature is looked at, so a forecast stops at its first
+  # call and not in the year a feature first takes that type.
+  closedTypes <- types$type[!types$inUse %in% TRUE]
+  never <- r$type %in% closedTypes & !is.na(r$countsStatus) &
+    vapply(strsplit(r$countsStatus, "|", fixed = TRUE),
+           function(v) !any(c("inactive", "recovered") %in% v), logical(1))
+  if (any(never)) {
+    fail("zoiRules for types not in use by definition (inUse FALSE) count neither inactive ",
+         "nor recovered, so they can never count: ", idList(r$type[never]), " (framework ",
+         framework, ", variant ", variant, ", rules from variant ",
+         idList(unique(r$variant[never])), "); add inactive or recovered to countsStatus")
+  }
 
   # Status in the year: fire features at the fire year, the others at year.
   # One statusAt() call per year, never a per-feature loop.
@@ -278,17 +287,7 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
   }
   # countsStatus as a join on (type, status), not a per-feature loop.
   cs <- strsplit(r$countsStatus, "|", fixed = TRUE)
-  # A type closed by definition (inUse FALSE) reads inactive or recovered, so a
-  # rule that counts neither can never count it: refused, never a silent drop.
-  closedTypes <- types$type[types$type %in% a$type & !types$inUse %in% TRUE]
-  never <- vapply(cs, function(v) !any(c("inactive", "recovered") %in% v), logical(1)) &
-    r$type %in% closedTypes
-  if (any(never)) {
-    fail("zoiRules for types not in use by definition (inUse FALSE) count neither inactive ",
-         "nor recovered, so they can never count: ", idList(r$type[never]), " (framework ",
-         framework, ", variant ", variant, ", rules from variant ",
-         idList(unique(r$variant[never])), "); add inactive or recovered to countsStatus")
-  }
+
   pairs <- paste(rep(r$type, lengths(cs)), unlist(cs), sep = "\r")
   counts <- paste(a$type, a$status, sep = "\r") %in% pairs
   a <- a[counts]

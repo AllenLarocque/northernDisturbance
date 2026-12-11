@@ -192,3 +192,9 @@
   `inUse = FALSE` type; the legacy stops (recovered or removed rows with a
   `yearOff`) apply to every legacy schema; a feature loaded recovered has
   recovery 1; `setStatus()` takes `types` and checks types at write time.
+* Task 19 fix round 2: the "rule can never count" stop checks every rule of
+  the variant on the first call, whatever the year; the transition rules
+  (active on a type not in use, fire-group crossing) always run, in
+  `validateFeatures()`, `mergeFeatures()` (new `types`) and `buildInfluence()`,
+  with the shipped registry when no full table is given; a status-only
+  reactivation in the expiry year no longer moves a `@yearOn` clock.

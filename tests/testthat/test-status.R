@@ -470,7 +470,6 @@ test_that("fix1-1: a planned feature enters at its first effective activation", 
   expect_identical(s$recoveredYear, 2040L)
   expect_identical(statusAt(x, 2039L, tp)$status, "active")
   expect_identical(statusAt(x, 2040L, tp)$status, "recovered")
-  # The operating-life expiry is computed from this same entry year.
 })
 
 test_that("fix1-2: a status-only reactivation reverts an expiry; an explicit closed type needs type =", {
@@ -628,4 +627,67 @@ test_that("fix1-10: setStatus() checks the type against the registry at write ti
     source = NA_character_, evidence = "test"))
   y <- setStatus(x, "s1", "active", 2010L, type = "gravelRoad", source = "test", types = tp)
   expect_identical(statusAt(y, 2010L, tp)$type, "gravelRoad")
+})
+
+# --- Fix round 2 ---------------------------------------------------------------
+
+test_that("fix2-1: a rule that can never count stops up front, whatever the year", {
+  rules <- registry("zoiRules", data.frame(type = "mineClosed", framework = "bathurstCLDF",
+                                           variant = "plan", countsStatus = "active"))
+  tp <- stTypes(type = "mineActive", operatingLife = "fixedLife:20>mineClosed")
+  x <- stFeats("mineActive", yearOn = 2000L, origin = "simulated")
+  # 2010: no mineClosed is present yet (the mine expires in 2020); still stops.
+  expect_identical(statusAt(x, 2010L, tp)$type, "mineActive")
+  expect_error(buildInfluence(x, rules = rules, framework = "bathurstCLDF", variant = "plan",
+                              year = 2010L, types = tp), "mineClosed.*bathurstCLDF")
+  # Even with no features at all.
+  expect_error(buildInfluence(newFeatures(), rules = rules, framework = "bathurstCLDF",
+                              variant = "plan", year = 2010L), "mineClosed")
+})
+
+test_that("fix2-2: the transition rules run without a full registry in every entry point", {
+  bad <- stFeats("mineClosed", yearOn = 1998L)
+  bad$transitions <- data.table::data.table(featureID = "s1", year = 2005L, status = "active",
+                                            type = NA_character_, source = "test")
+  expect_error(validateFeatures(bad), "needs type =")
+  expect_error(validateFeatures(bad, types = c("mineClosed", "mineActive")), "needs type =")
+  expect_error(mergeFeatures(bad, newFeatures()), "needs type =")
+  expect_error(buildInfluence(bad, framework = "bathurstCLDF", variant = "plan", year = 2010L),
+               "needs type =")
+  # A fire crossing likewise.
+  road <- stFeats("allSeasonRoad", yearOn = 2000L)
+  road$transitions <- data.table::data.table(featureID = "s1", year = 2005L, status = "active",
+                                             type = "fire", source = "test")
+  expect_error(validateFeatures(road), "fire.*s1")
+  expect_error(mergeFeatures(newFeatures(), road), "fire.*s1")
+})
+
+test_that("fix2-3: a same-year status-only reactivation does not move a @yearOn clock", {
+  tp <- stTypes(type = c("winterRoad", "trail"),
+                operatingLife = c("fixedLife:5>trail", NA),
+                recoveryRule = c("fixedAge:30@yearOn", NA))
+  x <- stFeats("winterRoad", yearOn = 2000L, origin = "simulated")
+  re <- setStatus(x, "s1", "active", 2005L, source = "scenario")
+  for (yr in c(2005L, 2010L, 2029L)) {
+    s <- statusAt(re, yr, tp)
+    expect_identical(c(s$status, s$type), c("active", "winterRoad"), info = as.character(yr))
+    expect_identical(s$recoveredYear, 2030L, info = as.character(yr))
+  }
+  expect_identical(statusAt(re, 2030L, tp)$status, "recovered")
+})
+
+test_that("fix2-4: accepted interpretations (re-cut in the recovery year; removed with no yearOn)", {
+  tp <- stTypes(type = "seismic", recoveryRule = "fixedAge:10@yearOn")
+  cut <- setStatus(stFeats("seismic", yearOn = 2000L), "s1", "active", 2010L, source = "re-cut")
+  s <- statusAt(cut, 2010L, tp)
+  expect_identical(s$status, "active")
+  expect_identical(s$recoveredYear, 2020L)
+  expect_identical(statusAt(cut, 2020L, tp)$status, "recovered")
+  x <- stFeats(c("settlement", "settlement"), yearOn = c(2000L, NA))
+  rm <- unclass(x)
+  rm$transitions <- NULL
+  rm$attr <- data.table::copy(x$attr)
+  rm$attr[featureID == "s2", `:=`(status = "removed", yearOff = 2030L)]
+  class(rm) <- "disturbanceFeatures"
+  expect_error(validateFeatures(rm, upgrade = TRUE), "removed.*s2")
 })

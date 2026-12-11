@@ -219,6 +219,10 @@ replayEvents <- function(ev, fid, status, type, tt) {
   locf <- function(tp) data.table::nafill(ifelse(is.na(tp), NA_integer_, r), type = "locf")
   ti <- locf(rp$type)
   revert <- rp$ord == 1L & is.na(rp$type) & rp$status == "active" & rp$ord[ti] == 0L
+  # A revert in the expiry year itself: the type never changed, so neither the
+  # expiry row nor the revert row starts a new type (no clock moves).
+  sameYear <- which(revert)[rp$year[revert] == rp$year[ti[revert]]]
+  noChange <- c(sameYear, ti[sameYear])
   if (any(revert)) {
     tp <- rp$type
     tp[revert] <- rp$type[ti[ti[revert] - 1L]]
@@ -234,6 +238,7 @@ replayEvents <- function(ev, fid, status, type, tt) {
   prevType <- c(NA_character_, eff[-length(eff)])
   closure <- prev %in% "active" & adj == "inactive"
   changed <- !first & eff != prevType
+  changed[noChange] <- FALSE
   # Per feature (rows are contiguous): the last row, and the last or first row
   # of a kind (a running maximum or minimum of row numbers, ignored when it
   # belongs to another feature).
