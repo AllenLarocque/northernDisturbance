@@ -172,7 +172,8 @@ keyString <- function(dt, keys) {
 #'   negative `zoiM`, `zoiMaxM < zoiM`, or a `countsStatus` entry
 #'   (pipe-separated) that is empty or not in [statusLevels()], and, for
 #'   `thresholds`, a missing `upperInclusive`, `tierOrder` or `metric`, and, for
-#'   `frameworks`, a `fireTreatment` that is not `separate` or `merged:<N>`
+#'   `frameworks`, a `bufferRule` that is not `byType` or `uniform:<M>`, a `mergeRule` that is
+#'   not `unionPrecedence` or `unionFire`, a `fireTreatment` that is not `separate` or `merged:<N>`
 #'   (N a whole number of years, 1 or more), and, for
 #'   `disturbanceTypes`, a `recoveryRule` that [parseRecoveryRule()] rejects.
 #' @export
@@ -246,6 +247,20 @@ validateRegistry <- function(name, dt) {
     if (any(bad)) fail("metric is missing: ", idList(key[bad]))
   }
   if (name == "frameworks") {
+    br <- dt$bufferRule
+    bad <- !is.na(br) & br != "byType" &
+      !(grepl("^uniform:[0-9]+(\\.[0-9]+)?$", br) & suppressWarnings(
+        as.numeric(sub("^uniform:", "", br))) > 0)
+    if (any(bad)) {
+      fail("bufferRule must be byType or uniform:<M> (M > 0): ",
+           idList(paste0(key[bad], " = ", br[bad])))
+    }
+    mr <- dt$mergeRule
+    bad <- !is.na(mr) & !mr %in% c("unionPrecedence", "unionFire")
+    if (any(bad)) {
+      fail("mergeRule must be unionPrecedence or unionFire: ",
+           idList(paste0(key[bad], " = ", mr[bad])))
+    }
     ft <- dt$fireTreatment
     bad <- !is.na(ft) & ft != "separate" & !grepl("^merged:[1-9][0-9]*$", ft)
     if (any(bad)) {

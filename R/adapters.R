@@ -199,8 +199,8 @@ adaptILC <- function(lines = NULL, areas = NULL, maps = registry("typeMaps"),
 #'
 #' Human features: `Class` is mapped to a type with the `eccc` typeMaps
 #' family (unmapped labels stop the call, as in [adaptILC()]); `status` is
-#' `"active"`; `yearOn` is `Year_added` where the layer has that field, else
-#' `HDYR` (a layer with neither stops). Lines get `widthM` 0: the framework's
+#' `"active"`; `yearOn` is `Year_added`, and `HDYR` for features where `Year_added` is
+#' `NA` or the layer has no such field (a layer with neither stops). Lines get `widthM` 0: the framework's
 #' uniform buffer runs from the centreline (see [buildInfluence()]).
 #'
 #' Fire features (type `fire`, `status` `"active"`): `yearOn` is the first
@@ -239,7 +239,12 @@ adaptECCC <- function(lines = NULL, polys = NULL, fire = NULL,
     if (!length(yf)) {
       stop(caller, ": ", key, " needs a Year_added or HDYR field", call. = FALSE)
     }
+    # Per feature: Year_added, and HDYR where Year_added is NA.
     yr <- asYear(d[[yf[1]]], yf[1], caller)
+    for (f in yf[-1]) {
+      yr <- ifelse(is.na(yr), asYear(d[[f]], f, caller), yr)
+    }
+    yr <- as.integer(yr)
     type <- mapSourceTypes(d$Class, "eccc", maps)
     id <- paste0(key, ":", d[[idField]])
     attr <- data.table::data.table(

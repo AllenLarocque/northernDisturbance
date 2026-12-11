@@ -235,3 +235,35 @@ test_that("ecccReferenceMetrics reads BHDpct, FFPpct and TDISTpct per unit", {
   v$REGION <- c("NT1", "NT1")
   expect_error(ecccReferenceMetrics(v, "REGION"), "duplicate")
 })
+
+test_that("adaptECCC: yearOn falls back to HDYR per feature where Year_added is NA", {
+  p <- terra::vect(c(rect(0, 0, 100, 100), rect(200, 0, 300, 100)), crs = crs)
+  p$OBJECTID <- c(1L, 2L)
+  p$Class <- "MineX"
+  p$Year_added <- c(NA, 2005L)
+  p$HDYR <- c(1990L, 1980L)
+  a <- adaptECCC(polys = p, maps = ecccMaps())$features$attr
+  expect_identical(a$yearOn[order(a$featureID)], c(1990L, 2005L))
+  # Only Year_added in the layer: NA stays NA.
+  p$HDYR <- NULL
+  a <- adaptECCC(polys = p, maps = ecccMaps())$features$attr
+  expect_identical(a$yearOn[order(a$featureID)], c(NA_integer_, 2005L))
+})
+
+test_that("uniform:M must equal the rules' zone width; rule formats are checked", {
+  rules <- registry("zoiRules")
+  rules$zoiM[rules$framework == "ecccBoreal" & rules$type == "allSeasonRoad"] <- 400
+  expect_error(buildInfluence(eccc(), rules = rules, framework = "ecccBoreal",
+                              variant = "plan", year = 2019L),
+               "uniform:500.*allSeasonRoad.*not 500")
+  fw <- registry("frameworks")
+  for (v in c("uniform:", "uniform:0", "uniform:-5", "uniform:abc", "other")) {
+    b <- data.table::copy(fw)
+    b$bufferRule[b$framework == "ecccBoreal"] <- v
+    expect_error(validateRegistry("frameworks", b), "bufferRule", info = v)
+  }
+  b <- data.table::copy(fw)
+  b$mergeRule[b$framework == "ecccBoreal"] <- "unionfire"
+  expect_error(validateRegistry("frameworks", b), "mergeRule")
+  expect_invisible(validateRegistry("frameworks", fw))
+})

@@ -75,9 +75,9 @@ featuresAtYear <- function(x, year) {
 #'   with no `yearOn` stops the call, since it cannot be placed in the window.
 #'   `year` is then required. `separate` (or `NA`) applies no window.
 #' * `bufferRule` `uniform:<M>`: lines and points are buffered from their
-#'   centreline by the zone width alone (the rules' `zoiM`, M in the ECCC
-#'   rows), with no footprint width, so `widthM` and `defaultWidthM` are not
-#'   needed; the zone width must be above 0.
+#'   centreline by the zone width alone, with no footprint width, so `widthM`
+#'   and `defaultWidthM` are not needed. The rules' zone width of every
+#'   counting non-`natural` type must equal M, or the call stops.
 #' * `mergeRule` `unionFire`: precedence is applied among `natural` types and
 #'   among the other types separately, so fire zones keep their full area
 #'   and may overlap human zones; [unitMetrics()] takes the union.
@@ -192,6 +192,15 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
   half[gt == "points"] <- defW[gt == "points"] / 2
   uniform <- isTRUE(grepl("^uniform:", fw$bufferRule))
   if (uniform) {
+    # The distance comes from the rules; it must be the one the row names.
+    m <- as.double(sub("^uniform:", "", fw$bufferRule))
+    human <- !(types$class[match(a$type, types$type)] %in% "natural")
+    ruleM <- r$zoiUsedM[match(unique(a$type[human]), r$type)]
+    off <- unique(a$type[human])[is.na(ruleM) | ruleM != m]
+    if (length(off)) {
+      fail("bufferRule ", fw$bufferRule, " but the zoiRules zone width of types ",
+           idList(off), " is not ", m, "; make zoiM equal M")
+    }
     # Uniform buffer: from the centreline by the zone width alone.
     half[gt != "polygons"] <- 0
     bad <- gt != "polygons" & zoi <= 0
