@@ -7,4 +7,3 @@ highway,lines,roads,roads,FALSE,,"Assumption: sent as an existing road line; nev
 allSeasonRoad,lines,roads,roads,TRUE,,"Assumption: the generator's roads/roads class takes lines; an access-road type the generator may assign, chosen per scenario (decision D3)."
 haulRoad,lines,roads,roads,TRUE,,"Assumption: the generator's roads/roads class takes lines; an access-road type the generator may assign, chosen per scenario (decision D3)."
 winterRoad,lines,roads,roads,TRUE,,"Assumption: the generator's roads/roads class takes lines; an access-road type the generator may assign, chosen per scenario (decision D3)."
-winterRoadTC,lines,roads,roads,FALSE,,"Assumption: sent as an existing road line; never assigned by the generator."

@@ -171,14 +171,28 @@ test_that("in: empty input gives every mapped class with zero rows, typed", {
   expect_equal(nrow(gnIn(x, 2019L)$mining$mining), 0L)
 })
 
-test_that("in: inventories select on the source's inventory", {
-  x <- gnFeats(data.frame(id = c("a", "b", "c"), type = "allSeasonRoad", kind = "line",
-                          source = c("ilcLines", "ecccHumanLines", NA)))
-  expect_setequal(gnIn(x)$roads$roads$featureID, c("a", "b", "c"))
+test_that("in: inventories select observed features by source; other origins are kept", {
+  x <- gnFeats(data.frame(id = c("a", "b"), type = "allSeasonRoad", kind = "line",
+                          source = c("ilcLines", "ecccHumanLines")))
+  expect_setequal(gnIn(x)$roads$roads$featureID, c("a", "b"))
   expect_identical(gnIn(x, inventories = "ilc")$roads$roads$featureID, "a")
   expect_setequal(gnIn(x, inventories = c("ilc", "ecccHuman2020"))$roads$roads$featureID, c("a", "b"))
   expect_equal(nrow(gnIn(x, inventories = "cldf2019")$roads$roads), 0L)
   expect_error(gnIn(x, inventories = character(0)), "inventories")
+  # an observed feature whose source is empty or unknown stops, as in checkInventories()
+  y <- gnFeats(data.frame(id = c("a", "c"), type = "allSeasonRoad", kind = "line",
+                          source = c("ilcLines", NA)))
+  expect_error(gnIn(y, inventories = "ilc"), "source.*not in the sources registry")
+  z <- gnFeats(data.frame(id = "d", type = "allSeasonRoad", kind = "line", source = "nope"))
+  expect_error(gnIn(z, inventories = "ilc"), "nope")
+  expect_equal(nrow(gnIn(y)$roads$roads), 2L)    # no filter, no check
+  # simulated and scenario features are kept whatever their source
+  s <- gnFeats(data.frame(id = c("a", "sim", "scn"), type = "allSeasonRoad", kind = "line",
+                          source = c("ilcLines", NA, NA)))
+  s$attr[featureID == "sim", origin := "simulated"]
+  s$attr[featureID == "scn", origin := "scenario"]
+  expect_setequal(gnIn(s, inventories = "cldf2019")$roads$roads$featureID, c("sim", "scn"))
+  expect_setequal(gnIn(s, inventories = "ilc")$roads$roads$featureID, c("a", "sim", "scn"))
 })
 
 test_that("in: arguments are checked", {
@@ -246,6 +260,12 @@ test_that("out: the delta merges with existing features", {
   expect_equal(nrow(m$attr), 3L)
   expect_identical(statusAt(m, 2030L)$status, rep("active", 3L))
   expect_identical(gnIn(m, 2030L)$mining$mining$createdInSimulationTime, c(2010L, 2029L))
+  # merge and resend with an inventory selection: the earlier simulated mine and road come back
+  x2 <- gnFeats(data.frame(id = "ilcRoad", type = "allSeasonRoad", kind = "line", source = "ilcLines"))
+  m2 <- mergeFeatures(x2, d, types = registry("disturbanceTypes"))
+  back <- gnIn(m2, 2030L, inventories = "ilc")
+  expect_setequal(back$roads$roads$featureID, c("ilcRoad", "anthroDisturbance_Generator:2029:2"))
+  expect_identical(back$mining$mining$featureID, "anthroDisturbance_Generator:2029:1")
   # the numbering follows the layers' order: roads before mining gives roads :1
   d2 <- gnOut(lay[c("roads", "mining")])
   expect_identical(d2$attr$type, c("winterRoad", "mineActive"))
@@ -344,4 +364,50 @@ test_that("in: a feature that crosses two parts of the study area stays one feat
   expect_identical(dl$roads$roads$featureID, "long")
   expect_equal(nrow(dl$roads$roads), 1L)
   expect_equal(as.numeric(terra::perim(dl$roads$roads)), 1000 + 1000, tolerance = 1e-6)
+})
+
+test_that("maps may be a data.table or a plain data.frame", {
+  x <- gnFeats(data.frame(id = c("r", "m"), type = c("allSeasonRoad", "mineActive"), kind = c("line", "poly")))
+  types <- registry("disturbanceTypes")
+  for (mp in list(gnMaps(), as.data.frame(gnMaps()))) {
+    dl <- featuresToDisturbanceList(x, 2019L, gnArea(), mp, types)
+    expect_identical(dl$roads$roads$featureID, "r")
+    expect_identical(dl$mining$mining$featureID, "m")
+    lay <- list(roads = list(roads = gnLayer("line", flag = TRUE)))
+    expect_identical(disturbanceListToFeatures(lay, 2029L, c("roads/roads" = "winterRoad"), mp, types)$attr$type,
+                     "winterRoad")
+  }
+})
+
+test_that("only the contract-year class and geometry pairs may be simulated, whatever the registry says", {
+  extra <- data.table::data.table(type = "seismic", geometry = "lines", dataName = "oilGas",
+                                  dataClass = "seismicLines", simulatable = TRUE, source = NA_character_,
+                                  evidence = "Assumption: test override")
+  m <- rbind(gnMaps(), extra)
+  lay <- gnOutList()
+  expect_error(disturbanceListToFeatures(lay, 2029L, gnSim, m, registry("disturbanceTypes")), "oilGas/seismicLines")
+  expect_error(disturbanceListToFeatures(lay, 2029L, c(gnSim, "oilGas/seismicLines" = "seismic"), m,
+                                         registry("disturbanceTypes")), "oilGas/seismicLines")
+  # the right class with another geometry is no better
+  m2 <- data.table::copy(gnMaps()); m2[type %in% c("mineActive", "mineClosed", "mineralExploration", "quarry"), geometry := "lines"]
+  expect_error(disturbanceListToFeatures(lay, 2029L, gnSim, m2, registry("disturbanceTypes")), "mining/mining")
+  # an extra simulatable type on an allowed pair is still fine
+  m3 <- data.table::copy(gnMaps()); m3[type == "highway", simulatable := TRUE]
+  expect_s3_class(disturbanceListToFeatures(lay, 2029L, c("mining/mining" = "mineActive", "roads/roads" = "highway"), m3,
+                                            registry("disturbanceTypes")), "disturbanceFeatures")
+})
+
+test_that("winterRoadTC is not mapped: not sent, counted", {
+  expect_false("winterRoadTC" %in% gnMaps()$type)
+  x <- gnFeats(data.frame(id = c("tc", "w"), type = c("winterRoadTC", "winterRoad"), kind = "line"))
+  msgs <- testthat::capture_messages(dl <- gnInV(x))
+  expect_identical(dl$roads$roads$featureID, "w")
+  expect_match(paste(msgs, collapse = ""), "winterRoadTC: 1")
+})
+
+test_that("out: a repeated sector or class key in the payload stops", {
+  l1 <- gnLayer("line", flag = TRUE, x0 = 2000)
+  l2 <- gnLayer("line", flag = TRUE, x0 = 6000)
+  expect_error(gnOut(list(roads = list(roads = l1), roads = list(roads = l2))), "repeated|duplicate")
+  expect_error(gnOut(list(roads = list(roads = l1, roads = l2))), "repeated|duplicate")
 })

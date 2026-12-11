@@ -8,6 +8,10 @@
 rasterModeMessage <- paste0("raster-mode generator layers are not supported; ",
                             "use vector generation")
 
+# The classes the generator may simulate this contract year, and the geometry
+# each takes. Fixed in code: a registry row cannot widen it.
+contractSimClasses <- c("mining/mining" = "polygons", "roads/roads" = "lines")
+
 # The class key ("<dataName>/<dataClass>") of each generatorMaps row.
 mapClassKey <- function(maps) paste0(maps$dataName, "/", maps$dataClass)
 
@@ -50,11 +54,15 @@ emptyGeneratorLayer <- function(geometry) {
 #'   `maps` must be in it.
 #' @param statuses The statuses in `year` that are sent: values of
 #'   [statusLevels()].
-#' @param inventories `NULL` (any source), or the inventories to send from (the
-#'   `inventory` of the sources registry, see [sourceInventories()]). Features
-#'   with no source, or from another inventory, are then not sent.
+#' @param inventories `NULL` (no selection), or the inventories to send
+#'   **observed** features from (the `inventory` of the sources registry, see
+#'   [sourceInventories()]). Simulated and scenario features are always kept
+#'   (subject to status, presence and the map), so the features the generator
+#'   made earlier return to it. An observed feature whose `source` is empty or
+#'   not in `sources` stops the call (as in [checkInventories()]).
 #' @param sources The sources registry that gives each source its inventory.
-#'   Used only when `inventories` is given.
+#'   Used only when `inventories` is given. The caller passes the effective
+#'   registry, with its overrides applied.
 #' @return A named list of sectors (`dataName`), each a named list of
 #'   `SpatVector`s (`dataClass`) in `ESRI:102002`.
 #' @export
@@ -72,6 +80,7 @@ featuresToDisturbanceList <- function(x, year, studyArea, maps, types,
   }
   if (!is.data.frame(maps)) fail("maps must be a generatorMaps registry")
   validateRegistry("generatorMaps", maps)
+  maps <- data.table::as.data.table(maps)
   if (!is.data.frame(types) || !"type" %in% names(types)) {
     fail("types must be a disturbanceTypes registry")
   }
@@ -96,7 +105,14 @@ featuresToDisturbanceList <- function(x, year, studyArea, maps, types,
   if (!is.null(inventories)) {
     si <- sourceInventories(sources)
     inv <- si$inventory[match(a$source, si$sourceKey)]
-    keep <- keep & inv %in% inventories
+    observed <- a$origin %in% "observed"
+    noInv <- keep & observed & is.na(inv)
+    if (any(noInv)) {
+      fail("observed features whose source is not in the sources registry: ",
+           idList(a$featureID[noInv]), " (sources ",
+           idList(ifelse(is.na(a$source[noInv]), "NA", a$source[noInv])), ")")
+    }
+    keep <- keep & (!observed | inv %in% inventories)
   }
   geomOf <- rep(NA_character_, nrow(a))
   for (set in c("lines", "polygons", "points")) {
@@ -119,7 +135,7 @@ featuresToDisturbanceList <- function(x, year, studyArea, maps, types,
   cls <- mapClassKey(maps)
   out <- list()
   for (k in unique(cls)) {
-    row1 <- maps[match(k, cls)]
+    row1 <- maps[match(k, cls), ]
     geom <- row1$geometry
     ids <- a$featureID[sent][cls[m[sent]] == k]
     lay <- emptyGeneratorLayer(geom)
@@ -160,6 +176,11 @@ featuresToDisturbanceList <- function(x, year, studyArea, maps, types,
 #' the classes, then the rows of each layer, in the order of `layers`. The same
 #' `layers` always give the same IDs.
 #'
+#' Only the class and geometry pairs of this contract year may be simulated,
+#' `mining/mining` (polygons) and `roads/roads` (lines), whatever `maps` says: a
+#' `simulatable` row for any other pair stops the call. Repeated sector or class
+#' names in `layers` stop it too.
+#'
 #' Stops, naming the layer, and never coerces:
 #' * a layer that is a `SpatRaster` (raster-mode generation), is not a
 #'   `SpatVector`, or lacks the logical `generatedThisStep` column (a layer
@@ -196,6 +217,7 @@ disturbanceListToFeatures <- function(layers, year, simTypes, maps, types,
   }
   if (!is.data.frame(maps)) fail("maps must be a generatorMaps registry")
   validateRegistry("generatorMaps", maps)
+  maps <- data.table::as.data.table(maps)
   if (!is.data.frame(types) || !"type" %in% names(types)) {
     fail("types must be a disturbanceTypes registry")
   }
@@ -204,6 +226,13 @@ disturbanceListToFeatures <- function(layers, year, simTypes, maps, types,
     fail("maps has type(s) not in the disturbanceTypes registry: ", idList(unknown))
   }
   cls <- mapClassKey(maps)
+  offContract <- maps$simulatable &
+    !(cls %in% names(contractSimClasses) & maps$geometry %in% contractSimClasses[cls])
+  if (any(offContract)) {
+    fail("maps marks simulatable a class and geometry outside this contract year (",
+         paste0(names(contractSimClasses), " ", contractSimClasses, collapse = ", "), "): ",
+         idList(paste0(cls[offContract], " ", maps$geometry[offContract])))
+  }
   simClasses <- unique(cls[maps$simulatable])
   if (!is.character(simTypes) || (length(simTypes) && (is.null(names(simTypes)) ||
       anyNA(names(simTypes)) || any(!nzchar(names(simTypes))) || anyNA(simTypes)))) {
@@ -231,7 +260,9 @@ disturbanceListToFeatures <- function(layers, year, simTypes, maps, types,
   if (length(layers) && (is.null(names(layers)) || any(!nzchar(names(layers))))) {
     fail("layers must be a named list of sectors")
   }
-  fcols <- featureColumns()
+  if (anyDuplicated(names(layers))) {
+    fail("repeated sector in layers: ", idList(names(layers)[duplicated(names(layers))]))
+  }
   attrs <- list()
   geoms <- list()
   n <- 0L
@@ -243,6 +274,9 @@ disturbanceListToFeatures <- function(layers, year, simTypes, maps, types,
     }
     if (length(classes) && (is.null(names(classes)) || any(!nzchar(names(classes))))) {
       fail(sec, ": the sector must be a named list of classes")
+    }
+    if (anyDuplicated(names(classes))) {
+      fail(sec, ": repeated class in the sector: ", idList(names(classes)[duplicated(names(classes))]))
     }
     for (cl in names(classes)) {
       lay <- classes[[cl]]
