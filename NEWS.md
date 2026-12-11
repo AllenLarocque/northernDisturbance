@@ -205,6 +205,7 @@
   raster-mode layers are refused).
 * `featureEventsToTransitions()` validates a table of dated events (setStatus and
   replaceType rows, exact IDs or `prefix*`, with `expectType`) for a whole run and
-  returns the transitions to append with `setStatus()`.
+  returns the transitions in application order. Apply a schedule with
+  `applyFeatureEvents()`, not row by row with `setStatus()`.
 * `applyFeatureEvents()` appends a validated event schedule in one step; events are
   validated on the complete schedule and returned in application order.

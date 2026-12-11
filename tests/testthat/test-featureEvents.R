@@ -5,11 +5,11 @@ feSq <- function(x0, s = 500) {
   sprintf("POLYGON ((%s 0, %s 0, %s %s, %s %s, %s 0))", x0, x0 + s, x0 + s, s, x0, s, x0)
 }
 # Features of the given IDs, types, statuses and entry years, 100 km apart.
-feFeats <- function(id, type, status = "active", yearOn = NA_integer_) {
+feFeats <- function(id, type, status = "active", yearOn = NA_integer_, origin = "observed") {
   n <- length(id)
   attr <- data.frame(featureID = id, type = type, status = rep(status, length.out = n),
                      yearOn = rep(as.integer(yearOn), length.out = n),
-                     yearOff = NA_integer_, origin = "observed", source = NA_character_,
+                     yearOff = NA_integer_, origin = origin, source = NA_character_,
                      yearBasis = NA_character_, stringsAsFactors = FALSE)
   g <- terra::vect(vapply(seq_len(n), function(i) feSq((i - 1) * 1e5), ""), crs = feCrs)
   g$featureID <- id
@@ -252,4 +252,67 @@ test_that("a feature ID containing * cannot be selected exactly", {
   ev <- feEvents(list(year = 2030L, featureID = "m*1", expectType = "mineActive",
                       newStatus = "inactive"))
   expect_error(featureEventsToTransitions(x, ev, feTypes, 2020L, 2049L), "ending in one \\*")
+})
+
+test_that("an identical retry is a no-op: replacement, expiry reactivation, mixed prefix", {
+  x <- feFeats("m1", "mineActive", yearOn = 2000L)
+  ev <- feEvents(list(year = 2030L, action = "replaceType", featureID = "m1",
+                      expectType = "mineActive", newType = "mineClosed"))
+  y <- applyFeatureEvents(x, ev, feTypes, 2020L, 2049L)
+  y2 <- applyFeatureEvents(y, ev, feTypes, 2020L, 2049L)
+  expect_identical(nrow(y2$transitions), 1L)
+  # Status-only reactivation in the simulated expiry year (takes back the type).
+  tp <- registry("disturbanceTypes", data.frame(type = "mineActive",
+                                               operatingLife = "fixedLife:10>mineClosed",
+                                               stringsAsFactors = FALSE))
+  s <- feFeats("m1", "mineActive", yearOn = 2000L, origin = "simulated")
+  re <- feEvents(list(year = 2010L, featureID = "m1", expectType = "mineClosed",
+                      newStatus = "active"))
+  r1 <- applyFeatureEvents(s, re, tp, 2005L, 2049L)
+  r2 <- applyFeatureEvents(r1, re, tp, 2005L, 2049L)
+  expect_identical(nrow(r2$transitions), 1L)
+  # Prefix retry: some matches already applied, some new.
+  p <- feFeats(c("c:1", "c:2", "c:3"), "mineActive", yearOn = 2000L)
+  p <- setStatus(p, "c:1", "inactive", 2030L, type = "mineClosed", source = "test fixture",
+                 types = feTypes)
+  pe <- feEvents(list(year = 2030L, action = "replaceType", featureID = "c:*",
+                      expectType = "mineActive", newType = "mineClosed"))
+  expect_error(applyFeatureEvents(p, feEvents(list(
+    year = 2030L, action = "replaceType", featureID = "c:*", expectType = "mineActive",
+    newType = "mineClosed", source = "other")), feTypes, 2020L, 2049L), "expectType")
+  p2 <- applyFeatureEvents(p, pe, feTypes, 2020L, 2049L)
+  expect_identical(nrow(p2$transitions), 3L)
+})
+
+# A proposed simulated mineActive that closes ten years after entry, into a
+# mineClosed type whose recovery clock starts at closure.
+feExpiryTypes <- function() {
+  registry("disturbanceTypes", data.frame(
+    type = c("mineActive", "mineClosed"),
+    operatingLife = c("fixedLife:10>mineClosed", NA),
+    recoveryRule = c(NA, "fixedAge:20@closed"), stringsAsFactors = FALSE))
+}
+
+test_that("every year of the run is evaluated for the touched features", {
+  # Existing activation in 9990 starts a yearOn clock after a 9980 replacement.
+  tp <- registry("disturbanceTypes", data.frame(type = "mineActive",
+                                               recoveryRule = "fixedAge:20@yearOn",
+                                               stringsAsFactors = FALSE))
+  x <- feFeats("r1", "allSeasonRoad", status = "proposed")
+  x <- setStatus(x, "r1", "active", 9990L, source = "existing", types = tp)
+  ev <- feEvents(list(year = 9980L, action = "replaceType", featureID = "r1",
+                      expectType = "allSeasonRoad", newType = "mineActive"))
+  expect_error(applyFeatureEvents(x, ev, tp, 9970L, 9999L), "9990.*r1|r1.*9990|recovery year")
+  # A derived expiry in 9990 starts the closed clock.
+  tx <- feExpiryTypes()
+  s <- feFeats("m1", "mineActive", status = "proposed", origin = "simulated")
+  act <- feEvents(list(year = 9980L, featureID = "m1", expectType = "mineActive",
+                       newStatus = "active"))
+  expect_error(applyFeatureEvents(s, act, tx, 9970L, 9999L), "9990")
+  # A removal in the expiry year repairs the state (and the pre-event type is
+  # read without needing recovery to be computable).
+  rm <- rbind(act, feEvents(list(year = 9990L, featureID = "m1", expectType = "mineClosed",
+                                 newStatus = "removed")))
+  y <- applyFeatureEvents(s, rm, tx, 9970L, 9999L)
+  expect_identical(statusAt(y, 9990L, tx)$status, "removed")
 })

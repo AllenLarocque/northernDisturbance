@@ -26,8 +26,9 @@
 #'   or `inactive`. One transition with status `inactive` and the new type.
 #'
 #' `*` is reserved in `featureID`: only a trailing `*` after a non-empty
-#' prefix is accepted, so a feature whose ID contains `*` cannot be selected
-#' by an event row (not even exactly).
+#' prefix is accepted, so exact selection of a feature whose ID contains `*`
+#' is not available, and a legal prefix such as `m*` (the prefix `m`) still
+#' matches such IDs.
 #'
 #' `source` is required on every row (where the date comes from); `note` and
 #' `evidence` are free text, not used here.
@@ -38,7 +39,9 @@
 #' one year (exact and prefix included), an `expectType` that does not hold,
 #' and anything [setStatus()] refuses (checked once, on the complete schedule of
 #' existing and event transitions, against `types`), and a status that cannot be
-#' evaluated after the events (such as a recovery year past 9999). Events before `start` are accepted as baseline
+#' evaluated in any year of `[start, end]` for the features the events touch
+#' (such as a recovery year past 9999): [statusAt()] is run for each of those
+#' years at init. Events before `start` are accepted as baseline
 #' history. Rows of one year for different features apply in file order.
 #'
 #' @param x A `disturbanceFeatures` object.
@@ -183,38 +186,48 @@ featureEventsToTransitions <- function(x, events, types, start, end) {
          "(yearOn) for ", idList(long$featureID[bad]))
   }
 
-  # Replay in year order (file order within a year): the effective type at the
-  # year, before the year's own event, must be the expected one; then the
-  # year's transitions are added and checked as setStatus() checks them.
+  # Replay in year order (file order within a year). The effective type before
+  # the year's own event must be the expected one. It is read with recovery
+  # switched off, so a temporary state whose recovery cannot be computed does
+  # not stop it (the final schedule is evaluated below). A row identical to a
+  # transition already recorded is a retry: a no-op, with no precondition.
   work <- x
+  typesNoRecovery <- data.table::copy(data.table::as.data.table(types))
+  typesNoRecovery$recoveryRule <- NA_character_
   long <- long[order(long$year, long$eventRow, seq_len(nrow(long)))]
   for (Y in sort(unique(long$year))) {
     cur <- long[long$year == Y]
-    eff <- statusAt(work, Y, types)
-    got <- eff$type[match(cur$featureID, eff$featureID)]
-    mis <- got != cur$expectType
-    if (any(mis)) {
-      m <- cur[mis]
-      fail(paste0("row ", m$eventRow, ": expectType ", m$expectType, " but ", m$featureID,
-                  " is ", got[mis], " in ", Y, collapse = "; "))
+    key <- do.call(paste, c(cur[, transitionNames, with = FALSE], sep = "\r"))
+    have <- do.call(paste, c(work$transitions[, transitionNames, with = FALSE], sep = "\r"))
+    isDone <- key %in% have
+    chk <- cur[!isDone]
+    if (nrow(chk)) {
+      eff <- statusAt(work, Y, typesNoRecovery)
+      got <- eff$type[match(chk$featureID, eff$featureID)]
+      mis <- got != chk$expectType
+      if (any(mis)) {
+        m <- chk[mis]
+        fail(paste0("row ", m$eventRow, ": expectType ", m$expectType, " but ", m$featureID,
+                    " is ", got[mis], " in ", Y, collapse = "; "))
+      }
+      work$transitions <- rbind(work$transitions, chk[, transitionNames, with = FALSE])
     }
-    new <- cur[, transitionNames, with = FALSE]
-    # A transition identical to one already recorded is a no-op, as in setStatus().
-    done <- new[work$transitions, on = transitionNames, which = TRUE, nomatch = NULL]
-    if (length(done)) new <- new[-unique(done)]
-    if (nrow(new)) work$transitions <- rbind(work$transitions, new)
   }
   # The transition rules on the complete schedule (existing and events), once.
   rowsTxt <- paste(sort(unique(long$eventRow)), collapse = ", ")
   checkTransitions(work$transitions, work$attr, types = types, fail = function(...) {
     fail("events (rows ", rowsTxt, ") with the existing transitions: ", ...)
   })
-  # The state after the events must be computable (a recovery clock started by
-  # an event can run past the year bound).
-  for (Y in sort(unique(long$year))) {
-    tryCatch(statusAt(work, Y, types), error = function(e) {
-      fail("the state in ", Y, " after the events cannot be evaluated: ",
-           conditionMessage(e))
+  # Every year of the run must be computable for the touched features (a
+  # recovery clock started by an event, an existing transition or a derived
+  # expiry can run past the year bound).
+  touched <- unique(long$featureID)
+  sub <- structure(list(attr = work$attr[work$attr$featureID %in% touched],
+                        transitions = work$transitions[work$transitions$featureID %in% touched]),
+                   class = "disturbanceFeatures")
+  for (Y in seq.int(start, end)) {
+    tryCatch(statusAt(sub, Y, types), error = function(e) {
+      fail("year ", Y, " cannot be evaluated after the events: ", conditionMessage(e))
     })
   }
   out <- long[, c(transitionNames, "eventRow"), with = FALSE]
