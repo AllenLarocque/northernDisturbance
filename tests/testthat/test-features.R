@@ -189,7 +189,7 @@ test_that("validateFeatures names at most 10 offending featureIDs", {
 })
 
 test_that("setStatus to removed records a transition and never sets yearOff", {
-  x <- setStatus(twoFeatures(), "src:1", "removed", 2020L, source = "test")
+  x <- setStatus(twoFeatures(), "src:1", "removed", 2020L, source = "test", types = ftTypes())
   expect_identical(x$attr[featureID == "src:1", status], "active")
   expect_identical(x$attr[featureID == "src:1", yearOff], NA_integer_)
   expect_identical(x$transitions$featureID, "src:1")
@@ -220,7 +220,7 @@ test_that("setStatus rejects unknown featureIDs and statuses", {
 
 test_that("setStatus does not modify its input", {
   x <- twoFeatures()
-  y <- setStatus(x, "src:1", "inactive", 2010L, source = "test")
+  y <- setStatus(x, "src:1", "inactive", 2010L, source = "test", types = ftTypes())
   expect_identical(nrow(x$transitions), 0L)
   expect_identical(nrow(y$transitions), 1L)
   expect_identical(statusAt(y, 2010L, ftTypes())$status[y$attr$featureID == "src:1"],

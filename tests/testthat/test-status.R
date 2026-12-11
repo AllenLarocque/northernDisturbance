@@ -109,13 +109,10 @@ test_that("inUse = FALSE types: inactive from entry, unknown closure; type trans
   expect_identical(s$closedYear, 2005L)
   expect_identical(s$recoveredYear, 2015L)
   expect_identical(statusAt(m, 2015L, tp)$status, "recovered")
-  # A type transition into an inUse = FALSE type closes the feature even when
-  # the transition says active.
-  m2 <- setStatus(stFeats("mineActive", yearOn = 1998L), "s1", "active", 2005L,
-                  type = "mineClosed", source = "test")
-  s <- statusAt(m2, 2006L, tp)
-  expect_identical(s$status, "inactive")
-  expect_identical(s$closedYear, 2005L)
+  # A transition into an inUse = FALSE type that says active is refused (it
+  # would read inactive); see fix1-2.
+  expect_error(setStatus(stFeats("mineActive", yearOn = 1998L), "s1", "active", 2005L,
+                         type = "mineClosed", source = "test"), "needs type =")
 })
 
 test_that("setStatus appends dated transitions and refuses impossible histories", {
@@ -450,4 +447,185 @@ test_that("the vectorised replay equals evaluating each feature on its own", {
   expect_identical(stRow(s, "s7")$closedYear, 2022L)        # 2002 + 20
   expect_identical(stRow(statusAt(x, 2006L, tp), "s1")$closedYear, 2005L)
   expect_true(is.na(stRow(statusAt(x, 2009L, tp), "s1")$closedYear))
+})
+
+# --- Fix round 1 ---------------------------------------------------------------
+
+test_that("fix1-1: a planned feature enters at its first effective activation", {
+  # A proposed mineClosed made "active" in 2025 stays inactive (inUse = FALSE);
+  # it enters in 2030, when it becomes an active mineActive. The 2025 row is
+  # put in directly: setStatus() refuses it (fix1-2).
+  x <- stFeats("mineClosed", status = "proposed", origin = "simulated")
+  x$transitions <- data.table::data.table(featureID = "s1", year = c(2025L, 2030L),
+                                          status = "active", type = c(NA, "mineActive"),
+                                          source = "test")
+  tp <- stTypes(type = c("mineActive", "mineClosed"),
+                recoveryRule = c("fixedAge:10@yearOn", NA),
+                operatingLife = c(NA, NA))
+  s <- statusAt(x, 2027L, tp)
+  expect_identical(s$status, "inactive")
+  expect_true(is.na(s$entryYear))
+  s <- statusAt(x, 2035L, tp)
+  expect_identical(s$entryYear, 2030L)
+  expect_identical(s$recoveredYear, 2040L)
+  expect_identical(statusAt(x, 2039L, tp)$status, "active")
+  expect_identical(statusAt(x, 2040L, tp)$status, "recovered")
+  # The operating-life expiry is computed from this same entry year.
+})
+
+test_that("fix1-2: a status-only reactivation reverts an expiry; an explicit closed type needs type =", {
+  tp <- stTypes(type = c("mineActive", "mineClosed"),
+                operatingLife = c("fixedLife:20>mineClosed", NA),
+                recoveryRule = c(NA, "fixedAge:10@closed"))
+  x <- stFeats("mineActive", yearOn = 2025L, origin = "simulated")
+  for (yr in c(2045L, 2048L)) {
+    re <- setStatus(x, "s1", "active", yr, source = "scenario")
+    for (at in c(yr, yr + 1L, 2080L)) {
+      s <- statusAt(re, at, tp)
+      expect_identical(c(s$status, s$type), c("active", "mineActive"), info = paste(yr, at))
+      expect_true(is.na(s$closedYear))
+      expect_true(is.na(s$recoveredYear))
+    }
+  }
+  # Between the expiry and a later reactivation, the expiry holds.
+  re <- setStatus(x, "s1", "active", 2048L, source = "scenario")
+  s <- statusAt(re, 2046L, tp)
+  expect_identical(c(s$status, s$type), c("inactive", "mineClosed"))
+  # An explicitly set inUse = FALSE type (transition, same row or baseline) is
+  # never silently reactivated: setStatus() stops.
+  m <- setStatus(stFeats("mineActive", yearOn = 2000L), "s1", "inactive", 2010L,
+                 type = "mineClosed", source = "test")
+  expect_error(setStatus(m, "s1", "active", 2015L, source = "test"),
+               "status active on inUse = FALSE type mineClosed needs type =")
+  expect_no_error(setStatus(m, "s1", "active", 2015L, type = "mineActive", source = "test"))
+  expect_error(setStatus(stFeats("mineClosed", yearOn = 1998L), "s1", "active", 2005L,
+                         source = "test"), "needs type =")
+  expect_error(setStatus(stFeats("mineActive", yearOn = 1998L), "s1", "active", 2005L,
+                         type = "mineClosed", source = "test"), "needs type =")
+  # validateFeatures() with the registry catches a hand-built table too.
+  bad <- stFeats("mineClosed", yearOn = 1998L)
+  bad$transitions <- data.table::data.table(featureID = "s1", year = 2005L, status = "active",
+                                            type = NA_character_, source = "test")
+  expect_error(validateFeatures(bad, types = registry("disturbanceTypes")), "needs type =")
+})
+
+test_that("fix1-3: transitions and operating lives may not cross the fire group", {
+  road <- stFeats("allSeasonRoad", yearOn = 2020L, origin = "simulated")
+  expect_error(setStatus(road, "s1", "active", 2022L, type = "fire", source = "test"),
+               "fire.*s1")
+  fire <- stFeats("fire", yearOn = 2020L, source = "ecccFireHistory")
+  expect_error(setStatus(fire, "s1", "active", 2022L, type = "allSeasonRoad",
+                         source = "test"), "fire.*s1")
+  expect_error(stTypes(type = "allSeasonRoad", operatingLife = "fixedLife:5>fire"), "fire")
+  # A hand-built crossing is refused by validation and by buildInfluence().
+  road$transitions <- data.table::data.table(featureID = "s1", year = 2022L, status = "active",
+                                             type = "fire", source = "test")
+  expect_error(validateFeatures(road, types = registry("disturbanceTypes")), "fire.*s1")
+  expect_error(buildInfluence(road, framework = "ecccBoreal", variant = "plan", year = 2024L),
+               "fire.*s1")
+})
+
+test_that("fix1-4: the recovery year is bounded like every public year", {
+  tp <- stTypes(type = "allSeasonRoad", recoveryRule = "fixedAge:3@yearOn")
+  s <- statusAt(stFeats("allSeasonRoad", yearOn = 9996L), 9999L, tp)
+  expect_identical(s$recoveredYear, 9999L)
+  expect_identical(s$status, "recovered")
+  expect_error(statusAt(stFeats("allSeasonRoad", yearOn = 9997L), 9999L, tp),
+               "9999.*s1|s1.*9999")
+})
+
+test_that("fix1-5: a recovery clock never starts before the type that carries the rule", {
+  invariant <- function(x, tp, from, to) {
+    rY <- statusAt(x, to, tp)$recoveredYear
+    for (y in from:to) {
+      expect_identical(statusAt(x, y, tp)$status == "recovered", y >= rY, info = as.character(y))
+    }
+    rY
+  }
+  # A: closed in 2005 as mineClosed (no rule); remediation (@closed) from 2030.
+  ta <- stTypes(type = "remediation", recoveryRule = "fixedAge:15@closed")
+  a <- setStatus(stFeats("mineActive", yearOn = 2000L), "s1", "inactive", 2005L,
+                 type = "mineClosed", source = "test")
+  a <- setStatus(a, "s1", "inactive", 2030L, type = "remediation", source = "test")
+  expect_identical(invariant(a, ta, 2000L, 2060L), 2045L)
+  # B: an allSeasonRoad (no rule) from 1990 becomes a trail (@yearOn) in 2020.
+  tb <- stTypes(type = "trail", recoveryRule = "fixedAge:20@yearOn")
+  b <- setStatus(stFeats("allSeasonRoad", yearOn = 1990L), "s1", "active", 2020L,
+                 type = "trail", source = "test")
+  expect_identical(invariant(b, tb, 1990L, 2060L), 2040L)
+})
+
+test_that("fix1-6: an explicit activation of a recovered @yearOn feature restarts its clock", {
+  tp <- stTypes(type = "seismic", recoveryRule = "fixedAge:10@yearOn")
+  x <- stFeats("seismic", yearOn = 2000L)
+  expect_identical(statusAt(x, 2012L, tp)$status, "recovered")
+  cut <- setStatus(x, "s1", "active", 2015L, source = "re-cut")
+  expect_identical(statusAt(cut, 2012L, tp)$status, "recovered")
+  s <- statusAt(cut, 2015L, tp)
+  expect_identical(s$status, "active")
+  expect_identical(s$recoveredYear, 2025L)
+  expect_identical(statusAt(cut, 2024L, tp)$status, "active")
+  expect_identical(statusAt(cut, 2025L, tp)$status, "recovered")
+  # An activation before the feature recovered does not move the clock.
+  early <- setStatus(x, "s1", "active", 2005L, source = "test")
+  expect_identical(statusAt(early, 2010L, tp)$recoveredYear, 2010L)
+  # Repeated re-cuts each restart it.
+  twice <- setStatus(cut, "s1", "active", 2030L, source = "re-cut")
+  expect_identical(statusAt(twice, 2030L, tp)$recoveredYear, 2040L)
+  expect_identical(statusAt(twice, 2027L, tp)$status, "recovered")
+})
+
+test_that("fix1-7: a rule that can never count an inUse = FALSE type stops", {
+  x <- stFeats("mineClosed", yearOn = 2000L)
+  rules <- registry("zoiRules", data.frame(type = "mineClosed", framework = "bathurstCLDF",
+                                           variant = "plan", countsStatus = "active"))
+  expect_error(buildInfluence(x, rules = rules, framework = "bathurstCLDF", variant = "plan",
+                              year = 2020L), "mineClosed.*bathurstCLDF")
+  ok <- registry("zoiRules", data.frame(type = "mineClosed", framework = "bathurstCLDF",
+                                        variant = "plan", countsStatus = "active|recovered"))
+  expect_no_error(buildInfluence(x, rules = ok, framework = "bathurstCLDF", variant = "plan",
+                                 year = 2020L))
+})
+
+test_that("fix1-8: the legacy stops apply to every legacy schema", {
+  x <- stFeats(c("settlement", "mineActive", "settlement"), yearOn = 2000L)
+  # Current columns but no transitions component, a row aged to recovered.
+  noTr <- unclass(x)
+  noTr$transitions <- NULL
+  noTr$attr <- data.table::copy(x$attr)
+  noTr$attr[featureID == "s2", `:=`(status = "recovered", yearOff = 2022L)]
+  class(noTr) <- "disturbanceFeatures"
+  expect_error(validateFeatures(noTr, upgrade = TRUE), "s2")
+  expect_error(statusAt(noTr, 2020L), "s2")
+  # A legacy removed row whose yearOff is after yearOn loses its history.
+  rm <- unclass(x)
+  rm$transitions <- NULL
+  rm$attr <- data.table::copy(x$attr)
+  rm$attr[featureID == "s3", `:=`(status = "removed", yearOff = 2030L)]
+  class(rm) <- "disturbanceFeatures"
+  expect_error(validateFeatures(rm, upgrade = TRUE), "removed.*s3")
+  # A legacy removed row with no yearOff upgrades (loaded removed).
+  ok <- rm
+  ok$attr <- data.table::copy(rm$attr)
+  ok$attr[featureID == "s3", yearOff := NA_integer_]
+  expect_no_error(validateFeatures(ok, upgrade = TRUE))
+})
+
+test_that("fix1-9: a feature loaded recovered has recovery 1", {
+  s <- statusAt(stFeats("allSeasonRoad", yearOn = 2000L, status = "recovered"), 2020L)
+  expect_identical(s$status, "recovered")
+  expect_equal(s$recovery, 1)
+})
+
+test_that("fix1-10: setStatus() checks the type against the registry at write time", {
+  x <- stFeats("allSeasonRoad", yearOn = 2000L)
+  expect_error(setStatus(x, "s1", "inactive", 2010L, type = "noSuchType", source = "test"),
+               "noSuchType")
+  tp <- registry("disturbanceTypes", data.frame(
+    type = "gravelRoad", class = "road", metricGroup = "human", defaultWidthM = 8,
+    recoveryRule = NA_character_, inUse = TRUE, operatingLife = NA_character_,
+    vegSeverity = NA_real_, vegSeverityBasis = NA_character_, vegPrescription = NA_character_,
+    source = NA_character_, evidence = "test"))
+  y <- setStatus(x, "s1", "active", 2010L, type = "gravelRoad", source = "test", types = tp)
+  expect_identical(statusAt(y, 2010L, tp)$type, "gravelRoad")
 })

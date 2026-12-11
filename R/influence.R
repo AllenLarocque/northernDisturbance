@@ -183,6 +183,19 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
     fail("types needs columns type, metricGroup and defaultWidthM (a disturbanceTypes registry)")
   }
   if (!is.data.frame(types)) fail("types must be a disturbanceTypes registry")
+  # Fire membership is fixed by the baseline type (fire checks and the fire
+  # year depend on it): a transition that crosses the fire group is refused.
+  trx <- x$transitions
+  if (nrow(trx) && any(!is.na(trx$type))) {
+    fireOf <- function(t) types$metricGroup[match(t, types$type)] %in% "fire"
+    crossed <- !is.na(trx$type) &
+      fireOf(trx$type) != fireOf(x$attr$type[match(trx$featureID, x$attr$featureID)])
+    if (any(crossed)) {
+      fail("a transition changes the fire group (metricGroup fire) of a feature's baseline ",
+           "type (featureIDs ", idList(trx$featureID[crossed]), "); fire comes from fire ",
+           "inputs, not from transitions")
+    }
+  }
   # The fire year: the window ends at fireYear when set, else at year.
   fireEnd <- if (length(fireYear) == 1L && is.na(fireYear)) year else fireYear
   # Before any status or year subsetting. A fire window needs the registry
@@ -265,6 +278,17 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
   }
   # countsStatus as a join on (type, status), not a per-feature loop.
   cs <- strsplit(r$countsStatus, "|", fixed = TRUE)
+  # A type closed by definition (inUse FALSE) reads inactive or recovered, so a
+  # rule that counts neither can never count it: refused, never a silent drop.
+  closedTypes <- types$type[types$type %in% a$type & !types$inUse %in% TRUE]
+  never <- vapply(cs, function(v) !any(c("inactive", "recovered") %in% v), logical(1)) &
+    r$type %in% closedTypes
+  if (any(never)) {
+    fail("zoiRules for types not in use by definition (inUse FALSE) count neither inactive ",
+         "nor recovered, so they can never count: ", idList(r$type[never]), " (framework ",
+         framework, ", variant ", variant, ", rules from variant ",
+         idList(unique(r$variant[never])), "); add inactive or recovered to countsStatus")
+  }
   pairs <- paste(rep(r$type, lengths(cs)), unlist(cs), sep = "\r")
   counts <- paste(a$type, a$status, sep = "\r") %in% pairs
   a <- a[counts]

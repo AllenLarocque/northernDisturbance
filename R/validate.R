@@ -16,7 +16,13 @@
 #' a `status` in [statusLevels()] other than `recovered`, a non-empty
 #' `source`, at most one transition per feature and year, and none after a
 #' `removed` transition; and, if `types` is given, every `type` (baseline and
-#' transition) is one of them.
+#' transition) is one of them. When `types` is a disturbanceTypes registry
+#' (with `inUse` and `metricGroup`), two more rules apply to the transitions:
+#' an `active` transition whose type (its own, or the one carried from the
+#' baseline or an earlier transition) has `inUse = FALSE` stops ("needs type
+#' ="), since it would silently read `inactive`; and no transition may move a
+#' feature into or out of the fire group (`metricGroup` `fire`) of its baseline
+#' type: fire comes from fire inputs, not from lifecycle transitions.
 #'
 #' Validate an object once, when it is loaded or built and after each merge
 #' ([addFeatures()] and [mergeFeatures()] do it); the readers
@@ -124,11 +130,9 @@ validateFeatures <- function(x, types = NULL, upgrade = FALSE) {
   if (length(noGeom)) fail("attribute row with no geometry", noGeom)
 
   if (!is.null(types)) {
-    if (is.data.frame(types)) {
-      if (!"type" %in% names(types)) fail("types has no type column")
-      types <- types[["type"]]
-    }
-    bad <- !a$type %in% types
+    if (is.data.frame(types) && !"type" %in% names(types)) fail("types has no type column")
+    known <- if (is.data.frame(types)) types[["type"]] else types
+    bad <- !a$type %in% known
     if (any(bad)) fail("unknown type", id[bad])
   }
   checkTransitions(x$transitions, a, fail = function(...) fail(...), types = types)
@@ -136,9 +140,14 @@ validateFeatures <- function(x, types = NULL, upgrade = FALSE) {
 }
 
 # Checks a transitions table against the attribute table `a` (see
-# validateFeatures() for the rules). `fail(rule, ids)` stops; `types` is NULL
-# or a character vector of allowed types.
+# validateFeatures() for the rules). `fail(rule)` stops; `types` is NULL, a
+# character vector of allowed types, or a disturbanceTypes registry (then the
+# inUse and fire-group rules apply too).
 checkTransitions <- function(tr, a, fail, types = NULL) {
+  reg <- if (is.data.frame(types) && all(c("type", "inUse", "metricGroup") %in% names(types))) {
+    types
+  }
+  if (is.data.frame(types)) types <- types[["type"]]
   stopRule <- function(rule, ids = character(0)) {
     if (length(ids)) {
       rule <- paste0(rule, " (", length(unique(ids)), " features): ", idList(ids))
@@ -203,6 +212,47 @@ checkTransitions <- function(tr, a, fail, types = NULL) {
     if (any(bad)) {
       stopRule("a transition after a removed transition (no resurrection)", id[bad])
     }
+  }
+  if (!is.null(reg)) checkTransitionTypes(tr, a, reg, stopRule)
+  invisible(TRUE)
+}
+
+# The registry-dependent rules of checkTransitions(): no transition crosses the
+# fire group of the feature's baseline type, and no active transition reads
+# inactive because its type is not in use.
+checkTransitionTypes <- function(tr, a, reg, stopRule) {
+  isFire <- function(t) reg$metricGroup[match(t, reg$type)] %in% "fire"
+  base <- a$type[match(tr$featureID, a$featureID)]
+  unknown <- setdiff(c(base, tr$type[!is.na(tr$type)]), reg$type)
+  if (length(unknown)) {
+    stopRule(paste0("type(s) ", idList(unknown), " not in the disturbanceTypes registry"),
+             tr$featureID[base %in% unknown | tr$type %in% unknown])
+  }
+  bad <- !is.na(tr$type) & isFire(tr$type) != isFire(base)
+  if (any(bad)) {
+    stopRule(paste0("a transition may not change the fire group (metricGroup fire) of a ",
+                    "feature's baseline type: fire comes from fire inputs, not from ",
+                    "transitions"), tr$featureID[bad])
+  }
+  # The type each transition leaves the feature with, from the baseline and
+  # the explicit transitions in year order.
+  o <- order(tr$featureID, tr$year)
+  ft <- tr$featureID[o]
+  tp <- tr$type[o]
+  b <- base[o]
+  grpStart <- !duplicated(ft)
+  idx <- ifelse(is.na(tp), NA_integer_, seq_along(tp))
+  idx[grpStart & is.na(tp)] <- 0L
+  idx <- data.table::nafill(idx, type = "locf")
+  eff <- ifelse(idx == 0L, b, tp[pmax(idx, 1L)])
+  # A 0 marker at a group start means "the baseline type"; carried forward it
+  # must not cross into the next feature (every group starts with a marker or a type).
+  closedType <- !reg$inUse[match(eff, reg$type)]
+  bad <- tr$status[o] == "active" & closedType
+  if (any(bad)) {
+    t1 <- eff[bad][1L]
+    stopRule(paste0("status active on inUse = FALSE type ", t1, " needs type = (an in-use ",
+                    "type), or give status inactive"), ft[bad])
   }
   invisible(TRUE)
 }

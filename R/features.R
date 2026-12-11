@@ -74,45 +74,59 @@ seasonLevels <- function() {
 }
 
 # Brings a feature object of an older schema to the current one, and returns
-# any other object unchanged (for validateFeatures() to judge):
-# * no `transitions` component: an empty transitions table is added;
-# * a `recovery` attribute column (a stored derived value): it is dropped. A
-#   row with status `recovered` and a `yearOff` was written by the old
-#   ageFeatures(), so its yearOff is not an observed removal: that stops the
-#   call, naming the features, and the caller rebuilds them from source;
-# * no `yearBasis` column: a character NA basis is added.
-# Cheap for an object already in the current schema (no copy).
+# any other object unchanged (for validateFeatures() to judge). A legacy
+# object is one without a `transitions` component, with a `recovery` column or
+# without `yearBasis`. Before anything is changed, two kinds of legacy row stop
+# the call, naming the features (the caller rebuilds them from source):
+# * status `recovered` with a `yearOff`: written by the old ageFeatures(), so
+#   the yearOff is not an observed removal;
+# * status `removed` with a `yearOff` after `yearOn` (or with no `yearOn`):
+#   written by the old setStatus(), which overwrote the status, so the feature
+#   would read removed in the years before its removal.
+# Then: an empty transitions table is added, `recovery` is dropped and a
+# missing `yearBasis` becomes NA. Cheap for a current object (no copy).
 upgradeFeatures <- function(x) {
   stopifnot(inherits(x, "disturbanceFeatures"))
-  if (is.list(x) && is.null(x$transitions) && "attr" %in% names(x)) {
-    x$transitions <- emptyTransitions()
-  }
+  if (!is.list(x) || !"attr" %in% names(x)) return(x)
   a <- x$attr
   if (!data.table::is.data.table(a)) return(x)
   cols <- names(featureColumns())
-  if (identical(names(a), cols)) return(x)
   have <- names(a)
+  if (!is.null(x$transitions) && identical(have, cols)) return(x)
   if (anyDuplicated(have) ||
       !setequal(setdiff(have, c("recovery", "yearBasis")), setdiff(cols, "yearBasis"))) {
     return(x)
   }
+  legacyRowStops(a)
+  if (is.null(x$transitions)) x$transitions <- emptyTransitions()
+  if (identical(have, cols)) return(x)
   a <- data.table::copy(a)
-  if ("recovery" %in% have) {
-    if (all(c("status", "yearOff") %in% have)) {
-      aged <- a$status %in% "recovered" & !is.na(a$yearOff)
-      if (any(aged)) {
-        stop("upgradeFeatures: features stored as recovered with a yearOff by the old ",
-             "ageFeatures() (", sum(aged), " features): ", idList(a$featureID[aged]),
-             "; their yearOff is not an observed removal and their status is now ",
-             "derived by statusAt(): rebuild them from their source", call. = FALSE)
-      }
-    }
-    data.table::set(a, j = "recovery", value = NULL)
-  }
+  if ("recovery" %in% have) data.table::set(a, j = "recovery", value = NULL)
   if (!"yearBasis" %in% names(a)) data.table::set(a, j = "yearBasis", value = NA_character_)
   data.table::setcolorder(a, cols)
   x$attr <- a
   x
+}
+
+# Stops on the rows of a legacy attribute table whose stored status and yearOff
+# cannot be told apart from an observed removal (see upgradeFeatures()).
+legacyRowStops <- function(a) {
+  aged <- a$status %in% "recovered" & !is.na(a$yearOff)
+  if (any(aged)) {
+    stop("upgradeFeatures: legacy features stored as recovered with a yearOff by the old ",
+         "ageFeatures() (", sum(aged), " features): ", idList(a$featureID[aged]),
+         "; their yearOff is not an observed removal and their status is now ",
+         "derived by statusAt(): rebuild them from their source", call. = FALSE)
+  }
+  lost <- a$status %in% "removed" & !is.na(a$yearOff) &
+    (is.na(a$yearOn) | a$yearOff > a$yearOn)
+  if (any(lost)) {
+    stop("upgradeFeatures: legacy features stored as removed with a yearOff by the old ",
+         "setStatus() (", sum(lost), " features): ", idList(a$featureID[lost]),
+         "; they would read removed before their removal year: rebuild them from their ",
+         "source (a scheduled removal is now a removed transition)", call. = FALSE)
+  }
+  invisible(TRUE)
 }
 
 # A 0-row attribute table with every schema column at its class.
@@ -265,10 +279,14 @@ mergeFeatures <- function(a, b) {
 #' already recorded (same feature, year, status, type and source) is a no-op,
 #' so a retry is safe.
 #'
-#' To reactivate a feature whose type has changed (by a type transition or an
-#' operating-life expiry, see [statusAt()]) to a type that is not in use, give
-#' the in-use type as `type`: an `active` status of a type with `inUse`
-#' `FALSE` reads as `inactive`.
+#' Also refused, checked against `types`: a `type` not in the registry; a
+#' `type` that moves the feature into or out of the fire group of its baseline
+#' type (fire comes from fire inputs); and an `active` status on a type with
+#' `inUse = FALSE` set explicitly (in this transition, an earlier one, or the
+#' baseline), which would silently read `inactive`: give the in-use type with
+#' `type =`. After an operating-life expiry into such a type, a status-only
+#' `active` is accepted: it takes back the type before the expiry and cancels
+#' it (see [statusAt()]).
 #'
 #' @param x A `disturbanceFeatures` object.
 #' @param featureID Character vector of feature IDs to change.
@@ -277,10 +295,12 @@ mergeFeatures <- function(a, b) {
 #' @param type `NA` (the type is unchanged) or the new type.
 #' @param source A single non-empty string: where the change comes from
 #'   (scenario, module or document).
-#' @return `x` with the transitions appended, checked with
-#'   [validateFeatures()].
+#' @param types The effective disturbanceTypes registry (see [registry()]).
+#' @return `x` with the transitions appended, its transitions checked as in
+#'   [validateFeatures()] with `types`.
 #' @export
-setStatus <- function(x, featureID, status, year, type = NA_character_, source) {
+setStatus <- function(x, featureID, status, year, type = NA_character_, source,
+                      types = registry("disturbanceTypes")) {
   stopifnot(inherits(x, "disturbanceFeatures"))
   x <- upgradeFeatures(x)
   fail <- function(...) stop("setStatus: ", ..., call. = FALSE)
@@ -317,7 +337,10 @@ setStatus <- function(x, featureID, status, year, type = NA_character_, source) 
   x$transitions <- rbind(tr, new)
   # Only the transitions changed: check them against the attributes, not the
   # whole object (the geometry checks are the costly part).
-  checkTransitions(x$transitions, x$attr, fail = fail)
+  if (!is.data.frame(types) || !all(c("type", "inUse", "metricGroup") %in% names(types))) {
+    fail("types must be a disturbanceTypes registry (columns type, inUse, metricGroup)")
+  }
+  checkTransitions(x$transitions, x$attr, fail = fail, types = types)
   x
 }
 

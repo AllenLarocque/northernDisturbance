@@ -182,3 +182,13 @@
   an ECCC `mineClosed` feature still counts.
 * `checkRegistryOverrides()` rejects duplicate, empty and `NA` registry names.
   Public years are whole numbers from 1 to 9999.
+* Task 19 fix round 1: a planned feature enters at its first effective
+  activation; a status-only `active` after an operating-life expiry takes back
+  the pre-expiry type, while `active` on an explicitly set `inUse = FALSE` type
+  is refused ("needs type ="); transitions and operating lives may not cross
+  the fire group; the recovery year is bounded to 9999; a recovery clock never
+  starts before the type that carries the rule, and a re-cut restarts an
+  `@yearOn` clock; `buildInfluence()` refuses a rule that can never count an
+  `inUse = FALSE` type; the legacy stops (recovered or removed rows with a
+  `yearOff`) apply to every legacy schema; a feature loaded recovered has
+  recovery 1; `setStatus()` takes `types` and checks types at write time.

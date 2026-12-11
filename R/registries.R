@@ -411,6 +411,13 @@ validateRegistry <- function(name, dt, unitSets = NULL, .partial = FALSE) {
         fail("operatingLife of ", key[i], ": new type ", life$newType,
              " is not a type of the registry")
       }
+      if (!.partial && !is.na(life$newType) &&
+          (dt$metricGroup[i] %in% "fire") !=
+            (dt$metricGroup[match(life$newType, dt$type)] %in% "fire")) {
+        fail("operatingLife of ", key[i], ": new type ", life$newType, " is in another ",
+             "fire group (metricGroup fire); an expiry may not move a feature into or out ",
+             "of fire")
+      }
     }
   }
   if (name == "unitSets") {

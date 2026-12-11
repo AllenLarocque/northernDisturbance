@@ -48,8 +48,11 @@ parseRecoveryRule <- function(rule) {
 #' the type closes (status `inactive`) `<N>` years after its entry year;
 #' `fixedLife:<N>><newType>` also changes its type to `<newType>` then (for
 #' example `fixedLife:20>mineClosed`). `<N>` is a whole number from 1 to 9999.
-#' The expiry is derived by [statusAt()], which also says how it combines
-#' with dated transitions. Anything else stops, naming the value.
+#' Only features of origin `simulated` expire: observed and scenario features
+#' close only by dated transitions. The new type must be in the same fire group
+#' (`metricGroup` `fire` or not) as the type. The expiry is derived by
+#' [statusAt()], which also says how it combines with dated transitions.
+#' Anything else stops, naming the value.
 #'
 #' @param rule A single character string, or `NA`.
 #' @return A list with `years` (integer; `NA` for none) and `newType`
