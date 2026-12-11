@@ -1,0 +1,8 @@
+framework,unitSet,metric,tiered,unitFilter,source,evidence
+bathurstCLDF,cldfRAA,totalDisturbanceKm2,TRUE,,"GNWT 2019, Bathurst Caribou Range Plan (ISBN 978-0-7708-0267-7)","The plan tiers each Range Assessment Area's total disturbance (Tables 3 and 4); see the thresholds registry."
+ecccBoreal,nt1Range,totalDisturbedPct,TRUE,,"ECCC 2020 (as cited in the task brief; full citation TODO)","The 35 percent disturbance threshold applies to the whole NT1 range; see the thresholds registry."
+ecccBoreal,nt1Range,humanDisturbedPct,FALSE,,,"Assumption: no ECCC tier is applied to human disturbance alone; reported untiered."
+ecccBoreal,nt1Range,fireDisturbedPct,FALSE,,,"Assumption: no ECCC tier is applied to fire disturbance alone; reported untiered."
+ecccBoreal,nt1Regions,totalDisturbedPct,FALSE,,,"Assumption: the ECCC threshold is for the whole range, not per region; regional values are reported untiered."
+ecccBoreal,nt1Regions,humanDisturbedPct,FALSE,,,"Assumption: no ECCC tier is applied to regional human disturbance; reported untiered."
+ecccBoreal,nt1Regions,fireDisturbedPct,FALSE,,,"Assumption: no ECCC tier is applied to regional fire disturbance; reported untiered."

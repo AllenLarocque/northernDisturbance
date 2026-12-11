@@ -158,24 +158,34 @@ unitMetrics <- function(zones, units, framework, variant, year, run,
 
 #' Assign plan tiers to framework metrics
 #'
-#' Fills `tier` for the rows of `variant == "plan"` whose metric is one the
-#' thresholds registry has a ladder for (`totalDisturbanceKm2` for the
-#' Bathurst CLDF, `totalDisturbedPct` for ECCC boreal; `type` `NA`) from the
-#' thresholds of their framework, unit and metric: the tier with `lower <= value < upper`, or `lower <= value <=
-#' upper` when its `upperInclusive` is `TRUE`; the next tier's `lower` is
-#' then exclusive. This encodes the plan's wording as data: the Bathurst
-#' Range Plan (2019, Tables 3 and 4) gives Desirable as "< L", Cautionary as
-#' "L - U" and High Risk as "> U", so both L and U are Cautionary. Every other row gets
-#' `tier` `NA`: the thresholds are calibrated to the plan's method only, so
-#' other variants and per-type contributions are not tiered.
+#' Fills `tier` for the plan total rows (`variant` `"plan"`, `type` `NA`) that
+#' are eligible, from the thresholds of their framework, unit and metric: the
+#' tier with `lower <= value < upper`, or `lower <= value <= upper` when its
+#' `upperInclusive` is `TRUE`; the next tier's `lower` is then exclusive. This
+#' encodes the plan's wording as data: the Bathurst Range Plan (2019, Tables 3
+#' and 4) gives Desirable as "< L", Cautionary as "L - U" and High Risk as
+#' "> U", so both L and U are Cautionary.
 #'
-#' The thresholds of each framework and unit in use must form one ladder:
-#' ordered by `tierOrder`, each tier's `lower` equals the previous tier's
-#' `upper` (no gap or overlap), `lower < upper`, and the last `upper` is
-#' `Inf`. Their `units` must match the rows' `units`. The call stops if a
-#' plan total row has an `NA` or non-finite value, a unit with no thresholds (never a
-#' silent `NA` tier), or a value below the lowest tier. Thresholds of units
-#' not in `dt` are not checked.
+#' A row is eligible only if the `frameworkUnits` registry marks its
+#' (framework, unit set, metric) `tiered` (and, when `unitFilter` is set, names
+#' its unit). Every other row gets `tier` `NA`, whatever ladders the thresholds
+#' registry holds and whatever its value (an `NA` value is allowed there): a
+#' ladder never makes a row eligible. An eligible row with no ladder stops the
+#' call, naming the framework, unit set, unit and metric.
+#'
+#' The unit set of a row comes from `units`, a table (or `SpatVector`) with
+#' columns `unitSet`, `unit` and `framework`, usually the reporting units. A
+#' unit named in `units` must be unique within its framework. The call stops on
+#' a plan total row whose framework/unit is not in `units`. With `units = NULL`
+#' (the earlier behaviour) the unit set is not known: a row is eligible if
+#' any unit set of its framework and metric is tiered.
+#'
+#' The thresholds of each eligible framework, unit and metric must form one
+#' ladder: ordered by `tierOrder`, each tier's `lower` equals the previous
+#' tier's `upper` (no gap or overlap), `lower < upper`, and the last `upper` is
+#' `Inf`. Their `units` must match the rows' `units`. The call stops if an
+#' eligible row has an `NA` or non-finite value, or a value below the lowest
+#' tier. Thresholds of units not in `dt` are not checked.
 #'
 #' `calibrated` is set on every row from the frameworks registry row of the
 #' row's `framework` and `variant` (the call stops on a pair not in the
@@ -186,11 +196,19 @@ unitMetrics <- function(zones, units, framework, variant, year, run,
 #' @param dt A frameworkMetrics `data.frame`, usually from [unitMetrics()].
 #' @param thresholds A thresholds registry (see [registry()]).
 #' @param frameworks A frameworks registry.
+#' @param frameworkUnits A frameworkUnits registry.
+#' @param units `NULL`, or the reporting units (see above).
+#' @param role Reserved for role-aware calibration; not used yet.
+#' @param unitSets A unitSets registry; the `unitSet` values of `units` must be
+#'   defined in it.
 #' @return A copy of `dt` as a `data.table` with `tier` and `calibrated`
 #'   filled.
 #' @export
 assignTier <- function(dt, thresholds = registry("thresholds"),
-                       frameworks = registry("frameworks")) {
+                       frameworks = registry("frameworks"),
+                       frameworkUnits = registry("frameworkUnits"),
+                       units = NULL, role = NULL,
+                       unitSets = registry("unitSets")) {
   fail <- function(...) stop("assignTier: ", ..., call. = FALSE)
   stopifnot(is.data.frame(dt))
   if (!identical(names(dt), metricsColumns)) {
@@ -198,6 +216,27 @@ assignTier <- function(dt, thresholds = registry("thresholds"),
   }
   validateRegistry("thresholds", thresholds)
   validateRegistry("frameworks", frameworks)
+  validateRegistry("frameworkUnits", frameworkUnits, unitSets = unitSets)
+  if (!is.null(units)) {
+    if (inherits(units, "SpatVector")) units <- terra::values(units)
+    units <- data.table::as.data.table(units)
+    if (!all(c("unitSet", "unit", "framework") %in% names(units))) {
+      fail("units needs columns unitSet, unit and framework")
+    }
+    blank <- is.na(units$unitSet) | units$unitSet == ""
+    if (any(blank)) {
+      fail("units has a missing unitSet (units ", idList(units$unit[blank]), ")")
+    }
+    undefined <- setdiff(units$unitSet, unitSets$unitSet)
+    if (length(undefined)) {
+      fail("units names an undefined unit set (not in unitSets): ", idList(undefined))
+    }
+    dup <- duplicated(units[, c("framework", "unit")])
+    if (any(dup)) {
+      fail("unit values must be unique across a framework's unit sets: ",
+           idList(unique(paste(units$framework[dup], units$unit[dup], sep = " / "))))
+    }
+  }
   out <- data.table::copy(data.table::as.data.table(dt))
 
   key <- paste(out$framework, out$variant, sep = " / ")
@@ -210,8 +249,35 @@ assignTier <- function(dt, thresholds = registry("thresholds"),
   data.table::set(out, j = "calibrated", value = !is.na(cal) & cal)
 
   tier <- rep(NA_character_, nrow(out))
-  plan <- which(out$variant == "plan" & out$metric %in% thresholds$metric &
-                  is.na(out$type))
+  cand <- which(out$variant == "plan" & is.na(out$type))
+  # Eligibility: frameworkUnits for the row's (framework, unit set, metric).
+  setOf <- rep(NA_character_, nrow(out))
+  eligible <- logical(nrow(out))
+  if (length(cand)) {
+    if (!is.null(units)) {
+      # Joined on the two columns, never on a pasted key.
+      um <- units[data.table::data.table(framework = out$framework[cand],
+                                         unit = out$unit[cand]),
+                  on = c("framework", "unit"), which = TRUE, mult = "first"]
+      if (anyNA(um)) {
+        fail("plan total rows with a framework / unit not in units: ",
+             idList(unique(paste(out$framework[cand], out$unit[cand],
+                                 sep = " / ")[is.na(um)])))
+      }
+      setOf[cand] <- units$unitSet[um]
+    }
+    isTiered <- function(i) {
+      fu <- frameworkUnits[frameworkUnits$framework == out$framework[i] &
+                             frameworkUnits$metric == out$metric[i] &
+                             (is.na(setOf[i]) | frameworkUnits$unitSet == setOf[i]), ]
+      if (!nrow(fu)) return(FALSE)
+      filt <- strsplit(fu$unitFilter, "|", fixed = TRUE)
+      any(fu$tiered & (is.na(fu$unitFilter) |
+                         vapply(filt, function(f) out$unit[i] %in% f, logical(1))))
+    }
+    eligible[cand] <- vapply(cand, isTiered, logical(1))
+  }
+  plan <- which(eligible)
   if (length(plan)) {
     v <- out$value[plan]
     if (anyNA(v)) {
@@ -226,8 +292,14 @@ assignTier <- function(dt, thresholds = registry("thresholds"),
                    sep = " / ")
     missing <- setdiff(fu, thKey)
     if (length(missing)) {
-      fail("no thresholds for framework / unit / metric: ", idList(missing),
-           "; add them to the thresholds registry")
+      shown <- vapply(missing, function(k) {
+        i <- plan[fu == k][1]
+        if (is.na(setOf[i])) k else
+          paste0(out$framework[i], " / ", out$unit[i], " (unit set ", setOf[i],
+                 ") / ", out$metric[i])
+      }, "")
+      fail("no thresholds for framework / unit / metric: ", idList(shown),
+           "; add them to the thresholds registry, or mark the metric untiered in frameworkUnits")
     }
     for (k in unique(fu)) {
       th <- thresholds[thKey == k]
@@ -328,7 +400,8 @@ cldfReferenceMetrics <- function(total117, raa114, unitField = "RAA",
 
   # GNWT's tier, mapped onto the registry's tier names.
   validateRegistry("thresholds", thresholds)
-  allowed <- unique(thresholds$tier[thresholds$framework == framework])
+  allowed <- unique(thresholds$tier[thresholds$framework == framework &
+                                      thresholds$metric == "totalDisturbanceKm2"])
   if (!length(allowed)) fail("no thresholds for framework ", framework)
   # Non-breaking spaces (U+00A0) count as spaces; [[:space:]] misses them.
   norm <- function(x) {

@@ -1,0 +1,4 @@
+unitSet,unitsSource,unitField,unitConst,source,evidence
+cldfRAA,cldfRAA,RAA,,https://www.apps.geomatics.gov.nt.ca/arcgis/rest/services/GNWT/BiologicEcologic_LCC/MapServer/114,"Bathurst CLDF Range Assessment Areas (GNWT layer 114, field RAA), checked live 2026-12-08."
+nt1Range,ecccNT1Range,,NT1,,"Assumption: the whole NT1 range (GNWT layer 96) is one reporting unit named NT1, as the thresholds registry names it; the layer is not read yet and the unit name is a project choice."
+nt1Regions,ecccNT1Regions,REGION,,https://www.apps.geomatics.gov.nt.ca/arcgis/rest/services/GNWT/BiologicEcologic_LCC/MapServer/97,"NT1 boreal reporting regions (GNWT layer 97, field REGION) as given in the task brief; the field name is to verify live when GNWT ArcGIS is reachable."

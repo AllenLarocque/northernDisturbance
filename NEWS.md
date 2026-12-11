@@ -66,3 +66,15 @@
   `nt1Boreal`, six `ecccXxx` sources, type `fire`, framework `ecccBoreal`,
   its zone rules and the NT1 35 percent thresholds. The `eccc` typeMaps rows
   wait for a live read of GNWT layers 181 and 182.
+* Tier eligibility: new registries `unitSets` and `frameworkUnits`; thresholds
+  are keyed by `framework, unit, metric, tier` (an override of one metric's
+  ladder no longer replaces another's); `studyAreas` has `extentSource` and
+  `unitSets` in place of `unitsSource` and `unitField`, which `frameworks`
+  drops. `assignTier()` tiers a plan total row only where `frameworkUnits`
+  marks its framework, unit set and metric `tiered` (new arguments
+  `frameworkUnits`, `units`, `role`, all defaulted); a tiered row without a
+  ladder is an error, an untiered row stays `NA` whatever ladders exist.
+  `registry()` and `validateRegistry()` check `frameworkUnits` and `studyAreas`
+  unit-set references against the effective unitSets (argument `unitSets`);
+  `assignTier()` rejects reporting units with a missing or undefined set, and
+  `cldfReferenceMetrics()` accepts only `totalDisturbanceKm2` tier labels.

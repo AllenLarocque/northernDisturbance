@@ -155,7 +155,7 @@ test_that("assignTier: an empty unit gets value 0 and the lowest tier (Review Fo
 test_that("assignTier: a non-plan variant keeps tier NA", {
   fw <- rbind(registry("frameworks"), data.table::data.table(
     framework = "bathurstCLDF", variant = "wider", parentVariant = "plan",
-    unitsSource = "cldfRAA", unitField = "RAA", metric = "areaUnionKm2",
+    metric = "areaUnionKm2",
     bufferRule = "byType", mergeRule = "unionPrecedence", fireTreatment = "separate",
     specialFun = NA_character_, calibrated = NA, source = NA_character_,
     evidence = "test"))
@@ -255,6 +255,6 @@ test_that("unitMetrics: year and replicate stay within integer range", {
 test_that("validateRegistry rejects a missing tierOrder in thresholds", {
   th <- registry("thresholds")
   th$tierOrder[2] <- NA
-  expect_error(validateRegistry("thresholds", th), "tierOrder is missing.*Area 1 / Cautionary")
+  expect_error(validateRegistry("thresholds", th), "tierOrder is missing.*Area 1 / totalDisturbanceKm2 / Cautionary")
   expect_error(assignTier(planRows(10), thresholds = th), "tierOrder is missing")
 })

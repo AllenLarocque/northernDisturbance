@@ -126,3 +126,15 @@ test_that("non-breaking spaces in CEMF_STAT are normalised like spaces", {
   out <- cldfReferenceMetrics(mk117(rect(0, 0, 1e4, 1e4)), raa)
   expect_equal(out$referenceTier, c("Desirable", "Cautionary", "High Risk"))
 })
+
+test_that("tier labels defined only for another metric are not accepted", {
+  th <- registry("thresholds", overrides = data.frame(
+    framework = "bathurstCLDF", unit = "Area 1", metric = "humanDisturbedPct",
+    tier = "Weird", tierOrder = 1, lower = 0, upper = Inf, upperInclusive = FALSE,
+    units = "pct", source = NA_character_, evidence = "test fixture"))
+  t117 <- mk117(rect(0, 0, 1e4, 1e4))
+  expect_error(
+    cldfReferenceMetrics(t117, mkRAA(c("Weird", "Cautionary", "Desirable")),
+                         thresholds = th),
+    "CEMF_STAT.*\"Weird\"")
+})
