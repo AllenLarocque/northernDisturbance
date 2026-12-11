@@ -198,3 +198,8 @@
   `validateFeatures()`, `mergeFeatures()` (new `types`) and `buildInfluence()`,
   with the shipped registry when no full table is given; a status-only
   reactivation in the expiry year no longer moves a `@yearOn` clock.
+* Generator translation: the `generatorMaps` registry, `featuresToDisturbanceList()`
+  (features in a year, by effective type, clipped to the study area, as the
+  anthroDisturbance_Generator `disturbanceList`) and `disturbanceListToFeatures()`
+  (the new features of one generator step, from the `generatedThisStep` marks;
+  raster-mode layers are refused).

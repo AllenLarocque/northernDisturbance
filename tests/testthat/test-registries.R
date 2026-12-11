@@ -22,7 +22,7 @@ test_that("registryKeys() names every registry and its key columns", {
   k <- registryKeys()
   expect_setequal(names(k), c("studyAreas", "unitSets", "frameworkUnits", "herds", "sources", "typeMaps",
                               "disturbanceTypes", "zoiRules", "frameworks",
-                              "thresholds"))
+                              "thresholds", "generatorMaps"))
   expect_identical(k$zoiRules, c("type", "framework", "variant"))
   expect_identical(k$frameworks, c("framework", "variant"))
 })

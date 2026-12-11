@@ -1,0 +1,10 @@
+type,geometry,dataName,dataClass,simulatable,source,evidence
+mineActive,polygons,mining,mining,TRUE,,"Assumption: the generator's mining/mining class takes polygons (anthroDisturbance_Generator, Task 4 contract); mineActive is a mine type the generator may assign, chosen per scenario (decision D3)."
+mineClosed,polygons,mining,mining,FALSE,,"Assumption: sent as an existing mine (a closed mine is still on the ground); the generator never assigns it."
+mineralExploration,polygons,mining,mining,FALSE,,"Assumption: sent as an existing mine polygon; never assigned by the generator."
+quarry,polygons,mining,mining,FALSE,,"Assumption: sent as an existing mine polygon; never assigned by the generator."
+highway,lines,roads,roads,FALSE,,"Assumption: sent as an existing road line; never assigned by the generator."
+allSeasonRoad,lines,roads,roads,TRUE,,"Assumption: the generator's roads/roads class takes lines; an access-road type the generator may assign, chosen per scenario (decision D3)."
+haulRoad,lines,roads,roads,TRUE,,"Assumption: the generator's roads/roads class takes lines; an access-road type the generator may assign, chosen per scenario (decision D3)."
+winterRoad,lines,roads,roads,TRUE,,"Assumption: the generator's roads/roads class takes lines; an access-road type the generator may assign, chosen per scenario (decision D3)."
+winterRoadTC,lines,roads,roads,FALSE,,"Assumption: sent as an existing road line; never assigned by the generator."
