@@ -88,8 +88,8 @@ test_that("expectType replays earlier rows of the same table, in year order", {
     list(year = 2030L, action = "replaceType", featureID = "m1", expectType = "mineActive",
          newType = "mineClosed"))
   tr <- featureEventsToTransitions(x, ok, feTypes, 2020L, 2049L)
-  expect_identical(tr$year, c(2040L, 2030L))  # file order is kept
-  expect_identical(tr$eventRow, c(1L, 2L))
+  expect_identical(tr$year, c(2030L, 2040L))  # application order: year, then row
+  expect_identical(tr$eventRow, c(2L, 1L))
   stale <- ok
   stale$expectType[1] <- "mineActive"  # the 2030 row already closed it
   expect_error(featureEventsToTransitions(x, stale, feTypes, 2020L, 2049L),
@@ -182,4 +182,74 @@ test_that("no events gives an empty transitions table", {
     expect_identical(nrow(tr), 0L)
     expect_identical(names(tr), c(names(transitionColumns()), "eventRow"))
   }
+})
+
+test_that("the output applies through setStatus() in returned order (year, then row)", {
+  x <- feFeats("m1", "mineClosed", yearOn = 2000L)
+  ev <- feEvents(
+    list(year = 2040L, featureID = "m1", expectType = "mineActive", newStatus = "active"),
+    list(year = 2030L, action = "replaceType", featureID = "m1", expectType = "mineClosed",
+         newType = "mineActive"))
+  tr <- featureEventsToTransitions(x, ev, feTypes, 2020L, 2049L)
+  expect_identical(tr$eventRow, c(2L, 1L))
+  y <- feApply(x, tr)
+  expect_identical(statusAt(y, 2029L, feTypes)$type, "mineClosed")
+  expect_identical(statusAt(y, 2030L, feTypes)$type, "mineActive")
+  expect_identical(statusAt(y, 2040L, feTypes)$status, "active")
+})
+
+test_that("year must be numeric and whole: factor, logical and character stop", {
+  x <- feFeats("m1", "mineActive")
+  mk <- function(yr) {
+    ev <- feEvents(list(year = 2050L, featureID = "m1", expectType = "mineActive",
+                        newStatus = "inactive"))
+    ev$year <- yr
+    ev
+  }
+  run <- function(ev) featureEventsToTransitions(x, ev, feTypes, 2020L, 2049L)
+  expect_error(run(mk(factor("2050"))), "year must be numeric")
+  expect_error(run(mk(TRUE)), "year must be numeric")
+  expect_error(run(mk("2050")), "year must be numeric")
+  expect_error(run(mk(2030.5)), "whole year")
+  expect_identical(run(mk(2030))$year, 2030L)
+})
+
+test_that("transition rules are checked on the complete schedule, with existing transitions", {
+  x <- feFeats("m1", "mineActive", yearOn = 2000L)
+  x <- setStatus(x, "m1", "active", 2050L, source = "existing", types = feTypes)
+  ev <- feEvents(
+    list(year = 2030L, action = "replaceType", featureID = "m1", expectType = "mineActive",
+         newType = "mineClosed"),
+    list(year = 2040L, action = "replaceType", featureID = "m1", expectType = "mineClosed",
+         newType = "mineActive"))
+  tr <- featureEventsToTransitions(x, ev, feTypes, 2020L, 2060L)
+  # setStatus() row by row checks each call against a partial schedule and
+  # refuses the 2030 row; applyFeatureEvents() appends the validated whole.
+  expect_error(feApply(x, tr), "needs type")
+  y <- applyFeatureEvents(x, ev, feTypes, 2020L, 2060L)
+  expect_identical(nrow(y$transitions), 3L)
+  expect_identical(statusAt(y, 2030L, feTypes)$type, "mineClosed")
+  expect_identical(statusAt(y, 2040L, feTypes)$type, "mineActive")
+  expect_identical(statusAt(y, 2050L, feTypes)$status, "active")
+  # A real conflict with an existing transition still stops.
+  bad <- feEvents(list(year = 2050L, featureID = "m1", expectType = "mineActive",
+                       newStatus = "inactive"))
+  expect_error(featureEventsToTransitions(x, bad, feTypes, 2020L, 2060L), "same year|one year")
+})
+
+test_that("the state after the events is evaluated at init (recovery year bound)", {
+  x <- feFeats("m1", "mineActive", yearOn = 2000L)
+  tp <- registry("disturbanceTypes", data.frame(type = "mineClosed",
+                                               recoveryRule = "fixedAge:20@closed",
+                                               stringsAsFactors = FALSE))
+  ev <- feEvents(list(year = 9990L, action = "replaceType", featureID = "m1",
+                      expectType = "mineActive", newType = "mineClosed"))
+  expect_error(featureEventsToTransitions(x, ev, tp, 2020L, 9999L), "recovery year")
+})
+
+test_that("a feature ID containing * cannot be selected exactly", {
+  x <- feFeats("m*1", "mineActive", yearOn = 2000L)
+  ev <- feEvents(list(year = 2030L, featureID = "m*1", expectType = "mineActive",
+                      newStatus = "inactive"))
+  expect_error(featureEventsToTransitions(x, ev, feTypes, 2020L, 2049L), "ending in one \\*")
 })

@@ -4,8 +4,14 @@
 #' activations) into rows for the transitions table of a
 #' `disturbanceFeatures` object, checking the **whole table** first, so a bad
 #' row fails at init and not in its own year. Apply the result with
-#' [setStatus()], grouped by `eventRow` (one call per event, with that row's
-#' `year`, `status`, `type` and `source`); [statusAt()] then replays it.
+#' [setStatus()] in the **order returned** (year, then `eventRow`), one call
+#' per row with its `year`, `status`, `type` and `source`; [statusAt()] then
+#' replays it. Appending in another order can fail (for example an activation
+#' that needs the type an earlier-dated replacement gives). Even in that order,
+#' [setStatus()] checks each call against the partial schedule, so it can refuse
+#' a row of a schedule that is valid as a whole (an existing later transition
+#' that needs a type a later-added event gives): [applyFeatureEvents()] appends
+#' the whole validated schedule at once.
 #'
 #' `events` has exactly the columns `year`, `action`, `featureID`,
 #' `expectType`, `newStatus`, `newType`, `note`, `source` and `evidence`
@@ -19,6 +25,10 @@
 #' * `replaceType`: `newType` (a type of `types`); `newStatus` must be empty
 #'   or `inactive`. One transition with status `inactive` and the new type.
 #'
+#' `*` is reserved in `featureID`: only a trailing `*` after a non-empty
+#' prefix is accepted, so a feature whose ID contains `*` cannot be selected
+#' by an event row (not even exactly).
+#'
 #' `source` is required on every row (where the date comes from); `note` and
 #' `evidence` are free text, not used here.
 #'
@@ -26,8 +36,9 @@
 #' unknown ID, a prefix matching no feature, a year after `end`, a year before
 #' the entry (`yearOn`) of a matched feature, one feature matched by two rows in
 #' one year (exact and prefix included), an `expectType` that does not hold,
-#' and anything [setStatus()] refuses (checked together at the end of each
-#' year, against `types`). Events before `start` are accepted as baseline
+#' and anything [setStatus()] refuses (checked once, on the complete schedule of
+#' existing and event transitions, against `types`), and a status that cannot be
+#' evaluated after the events (such as a recovery year past 9999). Events before `start` are accepted as baseline
 #' history. Rows of one year for different features apply in file order.
 #'
 #' @param x A `disturbanceFeatures` object.
@@ -36,7 +47,8 @@
 #' @param start,end The first and last year of the run (single whole years).
 #' @return A `data.table` with the columns of [transitionColumns()] and
 #'   `eventRow` (the row of `events` each transition comes from), one row per
-#'   matched feature, in file order. Zero rows when there are no events.
+#'   matched feature, in application order: by year, then by `eventRow`
+#'   (file order for different features in one year). Zero rows when there are no events.
 #' @export
 featureEventsToTransitions <- function(x, events, types, start, end) {
   stopifnot(inherits(x, "disturbanceFeatures"))
@@ -73,7 +85,10 @@ featureEventsToTransitions <- function(x, events, types, start, end) {
     data.table::set(ev, j = nm, value = v)
   }
   rowsOf <- function(bad) paste(if (sum(bad) == 1L) "row" else "rows", idList(which(bad)))
-  yr <- suppressWarnings(as.numeric(ev$year))
+  if (!is.numeric(events$year)) {
+    fail("year must be numeric (whole calendar years), not ", class(events$year)[1])
+  }
+  yr <- as.numeric(events$year)
   bad <- is.na(yr) | !is.finite(yr) | yr != round(yr) |
     yr < publicYearBounds[1] | yr > publicYearBounds[2]
   if (any(bad)) fail(rowsOf(bad), ": year must be a whole year from ", publicYearBounds[1],
@@ -187,15 +202,44 @@ featureEventsToTransitions <- function(x, events, types, start, end) {
     # A transition identical to one already recorded is a no-op, as in setStatus().
     done <- new[work$transitions, on = transitionNames, which = TRUE, nomatch = NULL]
     if (length(done)) new <- new[-unique(done)]
-    if (nrow(new)) {
-      work$transitions <- rbind(work$transitions, new)
-      failRows <- function(...) {
-        fail("events dated ", Y, " (rows ", paste(unique(cur$eventRow), collapse = ", "),
-             "): ", ...)
-      }
-      checkTransitions(work$transitions, work$attr, fail = failRows, types = types)
-    }
+    if (nrow(new)) work$transitions <- rbind(work$transitions, new)
   }
-  out <- long[order(long$eventRow), c(transitionNames, "eventRow"), with = FALSE]
+  # The transition rules on the complete schedule (existing and events), once.
+  rowsTxt <- paste(sort(unique(long$eventRow)), collapse = ", ")
+  checkTransitions(work$transitions, work$attr, types = types, fail = function(...) {
+    fail("events (rows ", rowsTxt, ") with the existing transitions: ", ...)
+  })
+  # The state after the events must be computable (a recovery clock started by
+  # an event can run past the year bound).
+  for (Y in sort(unique(long$year))) {
+    tryCatch(statusAt(work, Y, types), error = function(e) {
+      fail("the state in ", Y, " after the events cannot be evaluated: ",
+           conditionMessage(e))
+    })
+  }
+  out <- long[, c(transitionNames, "eventRow"), with = FALSE]
   out[]
+}
+
+#' Apply dated events to a feature set
+#'
+#' Validates `events` with [featureEventsToTransitions()] and appends the
+#' resulting transitions to `x` in one step. The rules were checked on the
+#' complete schedule (existing and event transitions together), so, unlike
+#' calling [setStatus()] row by row, a schedule that is valid as a whole is
+#' never refused for a partial state. Transitions already recorded are not
+#' repeated.
+#'
+#' @inheritParams featureEventsToTransitions
+#' @return `x` with the event transitions appended.
+#' @export
+applyFeatureEvents <- function(x, events, types, start, end) {
+  tr <- featureEventsToTransitions(x, events, types, start, end)
+  x <- upgradeFeatures(x)
+  nm <- names(transitionColumns())
+  new <- tr[, nm, with = FALSE]
+  done <- new[x$transitions, on = nm, which = TRUE, nomatch = NULL]
+  if (length(done)) new <- new[-unique(done)]
+  if (nrow(new)) x$transitions <- rbind(x$transitions, new)
+  x
 }
