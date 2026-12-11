@@ -35,6 +35,12 @@ planRows <- function(value, unit = "Area 2", variant = "plan") {
     tier = NA_character_, calibrated = NA)
 }
 
+verifiedFw <- function() {
+  fw <- data.table::copy(registry("frameworks"))
+  fw$methodVerified <- TRUE
+  fw
+}
+
 test_that("unitMetrics: totals and per-type contributions per unit", {
   # Two types, both inside A: 10 x 10 km and 20 x 10 km.
   z <- mkZones(c(rect(1e4, 1e4, 2e4, 2e4), rect(3e4, 1e4, 5e4, 2e4)),
@@ -122,10 +128,14 @@ test_that("unitMetrics: stops on wrong CRS, duplicate units, overlapping zones",
 
 test_that("assignTier: Area 2 thresholds from the shipped registry", {
   # Plan Table 3: Desirable < 4,500; Cautionary 4,500 - 9,000; High Risk > 9,000.
-  out <- assignTier(planRows(c(6606, 4499.9, 4500, 9000, 9000.1, 0)))
+  out <- assignTier(planRows(c(6606, 4499.9, 4500, 9000, 9000.1, 0)),
+                    frameworks = verifiedFw(), role = "reference")
   expect_identical(out$tier, c("Cautionary", "Desirable", "Cautionary", "Cautionary",
                                "High Risk", "Desirable"))
   expect_identical(out$calibrated, rep(TRUE, 6))
+  # Shipped methodVerified is FALSE, and a forecast is never calibrated.
+  expect_identical(assignTier(planRows(1))$calibrated, FALSE)
+  expect_identical(assignTier(planRows(1), frameworks = verifiedFw())$calibrated, FALSE)
 })
 
 test_that("assignTier: upperInclusive in the data decides the boundary", {
@@ -142,7 +152,8 @@ test_that("assignTier: upperInclusive in the data decides the boundary", {
 
 test_that("assignTier: an empty unit gets value 0 and the lowest tier (Review Focus 5)", {
   z <- mkZones(rect(1e4, 1e4, 2e4, 2e4), type = "settlement")
-  out <- assignTier(um(z, units = mkUnits(c("Area 1", "Area 2"))))
+  out <- assignTier(um(z, units = mkUnits(c("Area 1", "Area 2"))),
+                    frameworks = verifiedFw(), role = "reference")
   tt <- totals(out)
   expect_identical(tt$unit, c("Area 1", "Area 2"))
   expect_equal(tt$value, c(100, 0))
@@ -157,12 +168,13 @@ test_that("assignTier: a non-plan variant keeps tier NA", {
     framework = "bathurstCLDF", variant = "wider", parentVariant = "plan",
     metric = "areaUnionKm2",
     bufferRule = "byType", mergeRule = "unionPrecedence", fireTreatment = "separate",
-    specialFun = NA_character_, calibrated = NA, source = NA_character_,
+    specialFun = NA_character_, methodVerified = NA, source = NA_character_,
     evidence = "test"))
+  fw$methodVerified[fw$variant == "plan"] <- TRUE
   out <- assignTier(planRows(c(6606, 100), variant = c("wider", "plan")),
-                    frameworks = fw)
+                    frameworks = fw, role = "reference")
   expect_identical(out$tier, c(NA, "Desirable"))
-  # A child variant is calibrated only if its own row says so: NA -> FALSE.
+  # A child variant is never calibrated: only the plan variant is.
   expect_identical(out$calibrated, c(FALSE, TRUE))
   expect_error(assignTier(planRows(1, variant = "nope")), "framework/variant")
 })

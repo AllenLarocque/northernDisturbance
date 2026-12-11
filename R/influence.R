@@ -67,20 +67,25 @@ featuresAtYear <- function(x, year) {
 #' A type whose zone lies wholly inside zones of higher precedence has no
 #' area left and no row: a missing type contributes 0.
 #'
-#' Percent-disturbed frameworks (ECCC boreal) set three registry fields on
-#' the frameworks row of the variant, and each changes one step:
-#' * `fireTreatment` `merged:<N>`: only features of class `natural` (fire)
-#'   with `yearOn` in `year - N + 1 ... year` count (N years inclusive: with
-#'   N 40 and `year` 2019, 1980 is in and 1979 is out). A `natural` feature
-#'   with no `yearOn` stops the call, since it cannot be placed in the window.
-#'   `year` is then required. `separate` (or `NA`) applies no window.
+#' The method fields (`fireTreatment`, `bufferRule`, `mergeRule`) are those of
+#' [frameworkMethod()], inherited along the variant chain. Fire is the types
+#' whose `metricGroup` in `types` is `fire` (not their `class`). A counting
+#' type absent from `types` stops the call. Percent-disturbed frameworks (ECCC
+#' boreal) change three steps:
+#' * `fireTreatment` `merged:<N>`: only fire features with `yearOn` in
+#'   `year - N + 1 ... year` count (N years inclusive: with N 40 and `year`
+#'   2019, 1980 is in and 1979 is out). A fire feature with no `yearOn` stops
+#'   the call, since it cannot be placed in the window. `year` is then
+#'   required. `separate` (or `NA`, see [parseFireTreatment()]) drops fire
+#'   features before the rules are matched, with a message.
 #' * `bufferRule` `uniform:<M>`: lines and points are buffered from their
 #'   centreline by the zone width alone, with no footprint width, so `widthM`
-#'   and `defaultWidthM` are not needed. The rules' zone width of every
-#'   counting non-`natural` type must equal M, or the call stops.
-#' * `mergeRule` `unionFire`: precedence is applied among `natural` types and
-#'   among the other types separately, so fire zones keep their full area
-#'   and may overlap human zones; [unitMetrics()] takes the union.
+#'   and `defaultWidthM` are not needed. The effective zone width (rule or
+#'   override) of every counting human feature must equal M, and of every fire
+#'   feature 0, or the call stops.
+#' * `mergeRule` `unionFire`: precedence is applied among fire types and among
+#'   the other types separately, so fire zones keep their full area and may
+#'   overlap human zones; [unitMetrics()] takes the union.
 #'
 #' Buffers are planar in `ESRI:102002` and approximate each quarter circle
 #' with `quadsegs` segments. The default of 30 keeps the area of a round
@@ -99,7 +104,8 @@ featuresAtYear <- function(x, year) {
 #'   features; here only the rows that apply are checked.
 #' @param framework,variant The framework variant to build.
 #' @param seed A single integer seed for [sampleZoi()].
-#' @param types A disturbanceTypes registry, for `defaultWidthM`.
+#' @param types A disturbanceTypes registry, for `defaultWidthM` and
+#'   `metricGroup`.
 #' @param frameworks A frameworks registry, for the variant chain.
 #' @param quadsegs Segments per quarter circle in [terra::buffer()], a whole
 #'   number >= 1.
@@ -128,8 +134,27 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
     }
   }
   validateFeatures(x)
+  fw <- frameworkMethod(framework, variant, frameworks)
+  ft <- tryCatch(parseFireTreatment(fw$fireTreatment), error = function(e) {
+    fail("framework ", framework, " variant ", variant, ": ", conditionMessage(e))
+  })
+  if (!all(c("type", "metricGroup", "defaultWidthM") %in% names(types))) {
+    fail("types needs columns type, metricGroup and defaultWidthM (a disturbanceTypes registry)")
+  }
   r <- sampleZoi(resolveZoiRules(framework, variant, rules, frameworks), seed)
   a <- x$attr
+  groupOf <- function(type) types$metricGroup[match(type, types$type)]
+
+  # separate: fire is not part of this variant's method; drop it first.
+  if (identical(ft$treatment, "separate")) {
+    isFire <- groupOf(a$type) %in% "fire"
+    if (any(isFire)) {
+      message("buildInfluence: ", sum(isFire), " fire features dropped: fireTreatment ",
+              "is separate for ", framework, " / ", variant, " (featureIDs ",
+              idList(a$featureID[isFire]), ")")
+      a <- a[!isFire]
+    }
+  }
 
   noRule <- setdiff(a$type, r$type)
   if (length(noRule)) {
@@ -144,17 +169,25 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
   cs <- strsplit(r$countsStatus[ri], "|", fixed = TRUE)
   counts <- vapply(seq_len(nrow(a)), function(i) a$status[i] %in% cs[[i]], logical(1))
   a <- a[counts]
-  fw <- frameworkRow(framework, variant, frameworks)
-  window <- fireWindowYears(fw$fireTreatment, "buildInfluence")
+  unknownType <- setdiff(a$type, types$type)
+  if (length(unknownType)) {
+    fail("counting types not in disturbanceTypes: ", idList(unknownType),
+         "; add them to the disturbanceTypes registry")
+  }
+  noGroup <- unique(a$type[is.na(groupOf(a$type))])
+  if (length(noGroup)) {
+    fail("disturbanceTypes rows with no metricGroup for types: ", idList(noGroup))
+  }
+  window <- ft$windowYears
   if (!is.na(window)) {
     if (is.null(year) || length(year) != 1L || !is.numeric(year) || is.na(year) ||
         year != round(year)) {
       fail("year (a single whole year) is needed for fireTreatment ", fw$fireTreatment)
     }
-    natural <- types$class[match(a$type, types$type)] %in% "natural"
+    natural <- groupOf(a$type) %in% "fire"
     noYear <- natural & is.na(a$yearOn)
     if (any(noYear)) {
-      fail("natural (fire) features with no yearOn cannot be placed in the ",
+      fail("fire features with no yearOn cannot be placed in the ",
            window, "-year window (featureIDs ", idList(a$featureID[noYear]), ")")
     }
     a <- a[!natural | (a$yearOn > year - window & a$yearOn <= year)]
@@ -168,6 +201,20 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
   zoi <- ifelse(is.na(ovr$zoiM), r$zoiUsedM[ri], ovr$zoiM)
   zoi[is.na(zoi)] <- 0
   rulePriority <- as.double(r$priority[ri])
+  uniform <- isTRUE(grepl("^uniform:", fw$bufferRule))
+  if (uniform) {
+    # Every counting human feature's effective distance (rule or override) is
+    # M; fire's is 0.
+    m <- as.double(sub("^uniform:", "", fw$bufferRule))
+    want <- ifelse(groupOf(a$type) %in% "fire", 0, m)
+    off <- abs(zoi - want) > 1e-9
+    if (any(off)) {
+      fail("bufferRule ", fw$bufferRule, ": zone widths must be ", m, " m for human ",
+           "features and 0 for fire, but features ", idList(a$featureID[off]),
+           " (types ", idList(unique(a$type[off])), ") have ",
+           idList(zoi[off]), " m (rule or override); make zoiM equal M, or drop the override")
+    }
+  }
   bad <- !is.na(ovr$priority) & (is.na(rulePriority) | ovr$priority != rulePriority)
   if (any(bad)) {
     fail("override priority differs from its type's rule priority (featureIDs ",
@@ -190,17 +237,7 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
   lin <- gt == "lines"
   half[lin] <- ifelse(is.na(a$widthM[lin]), defW[lin], a$widthM[lin]) / 2
   half[gt == "points"] <- defW[gt == "points"] / 2
-  uniform <- isTRUE(grepl("^uniform:", fw$bufferRule))
   if (uniform) {
-    # The distance comes from the rules; it must be the one the row names.
-    m <- as.double(sub("^uniform:", "", fw$bufferRule))
-    human <- !(types$class[match(a$type, types$type)] %in% "natural")
-    ruleM <- r$zoiUsedM[match(unique(a$type[human]), r$type)]
-    off <- unique(a$type[human])[is.na(ruleM) | ruleM != m]
-    if (length(off)) {
-      fail("bufferRule ", fw$bufferRule, " but the zoiRules zone width of types ",
-           idList(off), " is not ", m, "; make zoiM equal M")
-    }
     # Uniform buffer: from the centreline by the zone width alone.
     half[gt != "polygons"] <- 0
     bad <- gt != "polygons" & zoi <= 0
@@ -249,7 +286,7 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
   # unionFire: natural types and the others take precedence separately.
   grp <- rep(1L, nrow(zones))
   if (identical(fw$mergeRule, "unionFire")) {
-    grp <- 1L + (types$class[match(zones$type, types$type)] %in% "natural")
+    grp <- 1L + (groupOf(zones$type) %in% "fire")
   }
   cover <- vector("list", 2L)
   for (i in seq_len(nrow(zones))) {
@@ -367,24 +404,4 @@ emptyInfluence <- function() {
   terra::values(v) <- data.frame(type = character(0), priority = numeric(0),
                                  zoiUsedM = numeric(0), area_m2 = numeric(0))
   v
-}
-
-# The frameworks row of a framework variant (one row; variantChain() has
-# already checked that it exists).
-frameworkRow <- function(framework, variant, frameworks) {
-  keep <- frameworks$framework == framework & frameworks$variant == variant
-  frameworks[keep, , drop = FALSE]
-}
-
-# Years in the fire window of a fireTreatment: N for "merged:<N>", else NA.
-fireWindowYears <- function(fireTreatment, caller) {
-  if (length(fireTreatment) != 1L || is.na(fireTreatment) ||
-      fireTreatment == "separate") {
-    return(NA_integer_)
-  }
-  if (!grepl("^merged:[1-9][0-9]*$", fireTreatment)) {
-    stop(caller, ": fireTreatment must be separate or merged:<N>, not ",
-         fireTreatment, call. = FALSE)
-  }
-  as.integer(sub("^merged:", "", fireTreatment))
 }

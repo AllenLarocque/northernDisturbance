@@ -16,7 +16,7 @@ lcFeats <- function(type, yearOn, yearOff = NA_integer_, status = "active") {
 }
 lcTypes <- function(rule, type = "road") {
   registry("disturbanceTypes", data.frame(
-    type = type, class = "linear", defaultWidthM = NA_real_, recoveryRule = rule,
+    type = type, class = "linear", metricGroup = "human", defaultWidthM = NA_real_, recoveryRule = rule,
     vegSeverity = NA_real_, vegSeverityBasis = NA_character_,
     vegPrescription = NA_character_, source = NA_character_, evidence = "test"))
 }

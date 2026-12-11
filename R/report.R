@@ -100,7 +100,7 @@ unitMetrics <- function(zones, units, framework, variant, year, run,
          "; dissolve zones by type first (see buildInfluence())")
   }
 
-  fw <- frameworkRow(framework, variant, frameworks)
+  fw <- frameworkMethod(framework, variant, frameworks)
   if (identical(fw$metric, "percentDisturbed")) {
     vals <- percentDisturbed(zones, units, un, zt, types)
     return(data.table::data.table(
@@ -187,33 +187,41 @@ unitMetrics <- function(zones, units, framework, variant, year, run,
 #' eligible row has an `NA` or non-finite value, or a value below the lowest
 #' tier. Thresholds of units not in `dt` are not checked.
 #'
-#' `calibrated` is set on every row from the frameworks registry row of the
-#' row's `framework` and `variant` (the call stops on a pair not in the
-#' registry). It is not inherited along the variant chain: a child variant
-#' changes the method, so it is calibrated only if its own row says `TRUE`;
-#' an `NA` there gives `FALSE`.
+#' `calibrated` is set on every row: `TRUE` only for the `plan` variant of a
+#' framework whose own row has `methodVerified` `TRUE`, in a `reference` run
+#' (`role`). A forecast is never calibrated. `methodVerified` is not
+#' inherited along the variant chain (an `NA` gives `FALSE`). The call stops
+#' on a framework/variant pair not in the registry.
 #'
 #' @param dt A frameworkMetrics `data.frame`, usually from [unitMetrics()].
 #' @param thresholds A thresholds registry (see [registry()]).
 #' @param frameworks A frameworks registry.
 #' @param frameworkUnits A frameworkUnits registry.
 #' @param units `NULL`, or the reporting units (see above).
-#' @param role Reserved for role-aware calibration; not used yet.
-#' @param unitSets A unitSets registry; the `unitSet` values of `units` must be
-#'   defined in it.
+#' @param role `"forecast"` (the default, also for `NULL`) or `"reference"`:
+#'   the role of the run the rows come from. Only a reference run can be
+#'   `calibrated`.
+#' @param unitSets A unitSets registry, or `NULL` (the default) for the shipped
+#'   one. The one effective table is validated first, then used to check both
+#'   `frameworkUnits` and the `unitSet` values of `units`.
 #' @return A copy of `dt` as a `data.table` with `tier` and `calibrated`
 #'   filled.
 #' @export
 assignTier <- function(dt, thresholds = registry("thresholds"),
                        frameworks = registry("frameworks"),
                        frameworkUnits = registry("frameworkUnits"),
-                       units = NULL, role = NULL,
-                       unitSets = registry("unitSets")) {
+                       units = NULL, role = "forecast",
+                       unitSets = NULL) {
   fail <- function(...) stop("assignTier: ", ..., call. = FALSE)
   stopifnot(is.data.frame(dt))
   if (!identical(names(dt), metricsColumns)) {
     fail("dt columns must be, in order: ", paste(metricsColumns, collapse = ", "))
   }
+  if (is.null(role)) role <- "forecast"
+  if (length(role) != 1L || !is.character(role) || !role %in% c("forecast", "reference")) {
+    fail("role must be forecast or reference, not ", paste(format(role), collapse = ", "))
+  }
+  unitSets <- effectiveUnitSets(unitSets)
   validateRegistry("thresholds", thresholds)
   validateRegistry("frameworks", frameworks)
   validateRegistry("frameworkUnits", frameworkUnits, unitSets = unitSets)
@@ -245,8 +253,9 @@ assignTier <- function(dt, thresholds = registry("thresholds"),
   if (anyNA(m)) {
     fail("framework/variant not in the frameworks registry: ", idList(unique(key[is.na(m)])))
   }
-  cal <- frameworks$calibrated[m]
-  data.table::set(out, j = "calibrated", value = !is.na(cal) & cal)
+  cal <- frameworks$methodVerified[m]
+  data.table::set(out, j = "calibrated",
+                  value = !is.na(cal) & cal & out$variant == "plan" & role == "reference")
 
   tier <- rep(NA_character_, nrow(out))
   cand <- which(out$variant == "plan" & is.na(out$type))
@@ -456,7 +465,7 @@ percentDisturbed <- function(zones, units, un, zt, types) {
   u <- units[, "unit"]
   u$unit <- un
   uArea <- terra::expanse(u, unit = "m", transform = FALSE)
-  natural <- types$class[match(zt, types$type)] %in% "natural"
+  natural <- types$metricGroup[match(zt, types$type)] %in% "fire"
   pct <- function(sel) {
     if (!any(sel) || nrow(zones) == 0L) return(rep(0, length(un)))
     z <- terra::aggregate(zones[sel, 0])
