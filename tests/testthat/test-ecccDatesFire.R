@@ -216,3 +216,96 @@ test_that("buildInfluence: checks before subsetting, F sets the window, separate
     buildInfluence(x, framework = "bathurstCLDF", variant = "plan", year = 2024L,
                    sources = srcs(2030L, 2031L), selectedSources = "ecccFireHistory")))
 })
+
+# --- Fix round 1 ---------------------------------------------------------------
+bi <- function(x, ..., year = 2024L) {
+  buildInfluence(x, framework = "ecccBoreal", variant = "plan", year = year, ...)
+}
+
+test_that("buildInfluence: merged fire without a sources registry is an error", {
+  snap <- fireFeatures("ecccFire40", "fireSnapshot", 2024L)
+  expect_error(bi(snap, year = 2023L), "sources")
+  expect_error(bi(snap, year = 2025L), "sources")
+  # An explicit selection with zero rows also needs the registry.
+  expect_error(bi(newFeatures(), selectedSources = "ecccFireHistory"), "sources")
+  # No fire and no selection: the registry may be omitted.
+  expect_no_error(bi(newFeatures()))
+  # Separate: never needed.
+  expect_no_error(suppressMessages(
+    buildInfluence(snap, framework = "bathurstCLDF", variant = "plan", year = 2023L)))
+})
+
+test_that("buildInfluence: a snapshot counts at its vintage, and errors on either side", {
+  snap <- fireFeatures("ecccFire40", "fireSnapshot", 2024L)
+  z <- bi(snap, sources = srcs(), selectedSources = "ecccFire40")
+  expect_equal(sum(z$area_m2[z$type == "fireSnapshot"]), 100)
+  expect_error(bi(snap, year = 2023L, sources = srcs(), selectedSources = "ecccFire40"),
+               "vintage 2024")
+  expect_error(bi(snap, year = 2025L, sources = srcs(), selectedSources = "ecccFire40"),
+               "vintage 2024")
+})
+
+test_that("zero-row fire layers dispatch to empty valid features", {
+  s <- srcs()
+  for (spec in list(list("ecccFireHistory", "YEAR", c(2000, 2001)),
+                    list("ecccFire40", "FIRE_YR_PD", c("1985-1989", "2020-2024")))) {
+    empty <- fireLayer(spec[[2]], spec[[3]])[0, ]
+    r <- runAdapters(setNames(list(empty), spec[[1]]), s)
+    expect_equal(nrow(r$features$attr), 0)
+    expect_invisible(validateFeatures(r$features))
+    # Covered and selected: zero area. Uncovered: error.
+    z <- bi(r$features, sources = s, selectedSources = spec[[1]])
+    expect_equal(nrow(z), 0)
+  }
+  r <- runAdapters(list(ecccFireHistory = fireLayer("YEAR", 2000)[0, ]), srcs())
+  expect_error(bi(r$features, sources = srcs(1990L, 2024L), selectedSources = "ecccFireHistory"),
+               "coverage")
+})
+
+test_that("a fire source's fireKind must match its adapter", {
+  s <- srcs()
+  bad <- data.table::copy(s)
+  bad[sourceKey == "ecccFireHistory", fireKind := NA_character_]
+  expect_error(validateRegistry("sources", bad), "fireKind.*annual.*ecccFireHistory")
+  bad <- data.table::copy(s)
+  bad[sourceKey == "ecccFire40", fireKind := "annual"]
+  expect_error(validateRegistry("sources", bad), "fireKind.*snapshot.*ecccFire40")
+  # So a selected-empty check cannot be bypassed with a cleared or swapped kind.
+  expect_error(chk(newFeatures(), sources = bad, selected = "ecccFire40"), "fireKind")
+  # The shipped registry is consistent.
+  expect_invisible(validateRegistry("sources", registry("sources")))
+})
+
+test_that("a snapshot vintage must be a real whole year", {
+  for (v in c(9999, 2024.5, 1850)) {
+    s <- srcs()
+    s[sourceKey == "ecccFire40", coverageEnd := v]
+    expect_error(validateRegistry("sources", s), "coverage")
+    expect_error(adaptECCC(fire = fireLayer("FIRE_YR_PD", "2020-2024"), sources = s),
+                 "coverageEnd.*ecccFire40")
+  }
+})
+
+test_that("the raw fire period is stored as given", {
+  a <- adaptECCC(fire = fireLayer("FIRE_YR_PD", c(" 1985-1989 ", "2001")),
+                 sources = srcs())$features$attr[order(featureID)]
+  expect_identical(a$sourceDate, c(" 1985-1989 ", "2001"))
+})
+
+test_that("a feature object from before yearBasis is upgraded at the entry points", {
+  x <- fireFeatures(yearOn = 2022L)
+  old <- x
+  old$attr <- data.table::copy(x$attr)
+  old$attr[, yearBasis := NULL]
+  expect_false("yearBasis" %in% names(old$attr))
+  z <- bi(old, sources = srcs(), selectedSources = "ecccFireHistory")
+  expect_equal(sum(z$area_m2[z$type == "fire"]), 100)
+  up <- queryFeatures(old, type = "fire")
+  expect_true(all(is.na(up$attr$yearBasis)))
+  expect_identical(up$attr$yearOn, 2022L)
+  expect_identical(featuresAtYear(old, 2024L)$attr$yearOn, 2022L)
+})
+
+test_that("a zero-row human layer adapts to empty features", {
+  expect_equal(nrow(adaptECCC(polys = polysDates("2015", "")[0, ], maps = maps())$features$attr), 0)
+})

@@ -42,7 +42,7 @@ checkFireInputs <- function(x, year = NULL, fireYear = NA, sources = registry("s
                             selectedSources = NULL, types = registry("disturbanceTypes"),
                             fireTreatment, allowProvisionalFire = FALSE) {
   fail <- function(...) stop("checkFireInputs: ", ..., call. = FALSE)
-  stopifnot(inherits(x, "disturbanceFeatures"))
+  x <- upgradeFeatures(x)
   ft <- parseFireTreatment(fireTreatment)
   none <- list(checked = FALSE, fireYear = NA_integer_, windowYears = ft$windowYears,
                sources = character(0), provisional = FALSE)

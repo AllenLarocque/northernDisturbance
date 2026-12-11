@@ -13,7 +13,8 @@ mkFeats <- function(wkt, type, yearOn = NA_integer_, widthM = NA_real_) {
   g$featureID <- id
   addFeatures(newFeatures(),
               data.frame(featureID = id, type = type, status = "active",
-                         yearOn = as.integer(yearOn), widthM = widthM), g)
+                         yearOn = as.integer(yearOn), widthM = widthM,
+                         source = ifelse(type == "fire", "ecccFireHistory", NA_character_)), g)
 }
 ovr <- function(featureID, zoiM, framework = "ecccBoreal", variant = "plan") {
   data.frame(featureID = featureID, framework = framework, variant = variant,
@@ -21,7 +22,8 @@ ovr <- function(featureID, zoiM, framework = "ecccBoreal", variant = "plan") {
              evidence = "test")
 }
 ecccBI <- function(x, ..., year = 2020L) {
-  buildInfluence(x, framework = "ecccBoreal", variant = "plan", year = year, ...)
+  buildInfluence(x, framework = "ecccBoreal", variant = "plan", year = year,
+                 sources = fireTestSources(), ...)
 }
 fwChild <- function(...) {
   # A partial override row: only the key columns and what is listed.

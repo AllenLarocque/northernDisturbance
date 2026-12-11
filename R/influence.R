@@ -7,7 +7,7 @@
 #'   that is the framework's `countsStatus` rule (see [buildInfluence()]).
 #' @export
 featuresAtYear <- function(x, year) {
-  stopifnot(inherits(x, "disturbanceFeatures"))
+  x <- upgradeFeatures(x)
   if (!is.numeric(year) || length(year) != 1L || is.na(year) || year != round(year)) {
     stop("featuresAtYear: year must be a single whole year", call. = FALSE)
   }
@@ -73,10 +73,13 @@ featuresAtYear <- function(x, year) {
 #' type absent from `types` stops the call. Percent-disturbed frameworks (ECCC
 #' boreal) change three steps:
 #' * `fireTreatment` `merged:<N>`: only fire features with `yearOn` in
-#'   `year - N + 1 ... year` count (N years inclusive: with N 40 and `year`
-#'   2019, 1980 is in and 1979 is out). A fire feature with no `yearOn` stops
-#'   the call, since it cannot be placed in the window. `year` is then
-#'   required. An explicit (or inherited) `separate` drops fire features
+#'   `F - N + 1 ... F` count, where `F` is `fireYear` if set, else `year` (N
+#'   years inclusive: with N 40 and `F` 2019, 1980 is in and 1979 is out). A
+#'   fire feature with no `yearOn` stops the call, since it cannot be placed
+#'   in the window. `year` or `fireYear` is then required, and so is
+#'   `sources` when `x` has fire or `selectedSources` is given: pass the
+#'   features unfiltered by year or status, since [checkFireInputs()] runs
+#'   before any subsetting. An explicit (or inherited) `separate` drops fire features
 #'   before the rules are matched, with a message. A treatment left `NA` by the
 #'   variant and all its ancestors applies no window and keeps fire (see
 #'   [parseFireTreatment()]).
@@ -95,7 +98,9 @@ featuresAtYear <- function(x, year) {
 #' about 0.4% low). GNWT's reference zones were made in ArcGIS, which stores
 #' true curves, so a higher `quadsegs` is closer to them.
 #'
-#' @param x A `disturbanceFeatures` object, usually from [featuresAtYear()].
+#' @param x A `disturbanceFeatures` object. Under `merged:<N>` pass it unfiltered
+#'   by year or status (so [checkFireInputs()] sees every fire feature); other
+#'   frameworks usually pass the result of [featuresAtYear()].
 #'   Every geometry set must be in `ESRI:102002`.
 #' @param rules A zoiRules registry (see [registry()]).
 #' @param overrides A feature override table, or `NULL`. Rows for other
@@ -115,9 +120,10 @@ featuresAtYear <- function(x, year) {
 #'   variant's `fireTreatment` is `merged:<N>` (see below); otherwise ignored.
 #' @param fireYear The year the fire window ends at, or `NA` (the default) for
 #'   `year`. The window is `[fireYear - N + 1, fireYear]` for `merged:<N>`.
-#' @param sources A sources registry. When given, [checkFireInputs()] runs
+#' @param sources The effective sources registry. [checkFireInputs()] runs
 #'   first, before any status or year subsetting, and stops on fire the
-#'   selected sources do not cover. `NULL` (the default) skips that check.
+#'   selected sources do not cover. Required under `merged:<N>` when `x` has
+#'   fire or `selectedSources` is given; otherwise `NULL` is fine.
 #' @param selectedSources The source keys the run selected (see
 #'   [checkFireInputs()]); `NULL` takes the sources of the features in `x`.
 #' @param allowProvisionalFire Passed to [checkFireInputs()]; set it only on
@@ -134,7 +140,7 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
                            frameworks = registry("frameworks"), quadsegs = 30L,
                            year = NULL, fireYear = NA, sources = NULL,
                            selectedSources = NULL, allowProvisionalFire = FALSE) {
-  stopifnot(inherits(x, "disturbanceFeatures"))
+  x <- upgradeFeatures(x)
   fail <- function(...) stop("buildInfluence: ", ..., call. = FALSE)
   if (!is.numeric(quadsegs) || length(quadsegs) != 1L || is.na(quadsegs) ||
       quadsegs < 1 || quadsegs != round(quadsegs)) {
@@ -156,8 +162,16 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
   if (!is.data.frame(types)) fail("types must be a disturbanceTypes registry")
   # The fire year: the window ends at fireYear when set, else at year.
   fireEnd <- if (length(fireYear) == 1L && is.na(fireYear)) year else fireYear
-  # Before any status or year subsetting. Without a sources registry the
-  # source coverage cannot be checked; the module always passes it.
+  # Before any status or year subsetting. A fire window needs the registry
+  # that says what the selected sources cover: fire features, or a source
+  # selection, without it would give a plausible but unchecked fire area.
+  if (identical(ft$treatment, "merged") && is.null(sources) &&
+      (any(types$metricGroup[match(x$attr$type, types$type)] %in% "fire") ||
+       !is.null(selectedSources))) {
+    fail("sources (the effective sources registry) is needed for fireTreatment ",
+         fw$fireTreatment, " when the features include fire or sources are selected; ",
+         "it says what the selected fire sources cover")
+  }
   if (!is.null(sources)) {
     checkFireInputs(x, year = year, fireYear = fireYear, sources = sources,
                     selectedSources = selectedSources, types = types,

@@ -120,3 +120,10 @@
   live layers). `checkFireInputs()` (called first by `buildInfluence()`, which
   gains `fireYear`, `sources`, `selectedSources` and `allowProvisionalFire`)
   stops on fire the selected sources do not cover.
+* Task 21 fix round: `buildInfluence()` requires `sources` under `merged:<N>`
+  when `x` has fire or `selectedSources` is given; the fire adapters accept
+  zero-row layers; `fireKind` must match the fire adapter (`adaptECCC:fire`
+  snapshot, `adaptECCCFireHistory:fire` annual); fire coverage and snapshot
+  vintages must be whole years from 1900 to the current year; feature objects
+  from before `yearBasis` are upgraded at the entry points; `sourceDate` keeps
+  the raw period.

@@ -46,6 +46,22 @@ seasonLevels <- function() {
   c("allYear", "winter")
 }
 
+# Brings a feature object made before `yearBasis` existed to the current
+# schema (a character NA basis; every other column untouched). Anything else
+# is returned as it is, for validateFeatures() to judge.
+upgradeFeatures <- function(x) {
+  stopifnot(inherits(x, "disturbanceFeatures"))
+  cols <- names(featureColumns())
+  a <- x$attr
+  if (data.table::is.data.table(a) && identical(names(a), setdiff(cols, "yearBasis"))) {
+    a <- data.table::copy(a)
+    data.table::set(a, j = "yearBasis", value = NA_character_)
+    data.table::setcolorder(a, cols)
+    x$attr <- a
+  }
+  x
+}
+
 # A 0-row attribute table with every schema column at its class.
 emptyAttr <- function() {
   cols <- featureColumns()
@@ -101,6 +117,7 @@ newFeatures <- function() {
 addFeatures <- function(x, attr, geom) {
   stopifnot(inherits(x, "disturbanceFeatures"), is.data.frame(attr),
             inherits(geom, "SpatVector"))
+  x <- upgradeFeatures(x)
   cols <- featureColumns()
   attr <- data.table::as.data.table(attr)
   extra <- setdiff(names(attr), names(cols))
@@ -158,7 +175,7 @@ addFeatures <- function(x, attr, geom) {
 #'   set `yearOff` to `year`; every other status clears it to `NA`.
 #' @export
 setStatus <- function(x, featureID, status, year) {
-  stopifnot(inherits(x, "disturbanceFeatures"))
+  x <- upgradeFeatures(x)
   if (length(status) != 1L || !status %in% statusLevels()) {
     stop("setStatus: status must be one of ",
          paste(statusLevels(), collapse = ", "), call. = FALSE)
@@ -195,7 +212,7 @@ setStatus <- function(x, featureID, status, year) {
 #'   their geometry.
 #' @export
 queryFeatures <- function(x, type = NULL, status = NULL, featureID = NULL) {
-  stopifnot(inherits(x, "disturbanceFeatures"))
+  x <- upgradeFeatures(x)
   keep <- rep(TRUE, nrow(x$attr))
   if (!is.null(type)) keep <- keep & x$attr$type %in% type
   if (!is.null(status)) keep <- keep & x$attr$status %in% status
@@ -221,7 +238,7 @@ queryFeatures <- function(x, type = NULL, status = NULL, featureID = NULL) {
 #'   [featureColumns()]. With no features it has 0 rows.
 #' @export
 featureGeoms <- function(x) {
-  stopifnot(inherits(x, "disturbanceFeatures"))
+  x <- upgradeFeatures(x)
   sets <- Filter(function(g) nrow(g) > 0L, x[geomSets])
   if (length(sets) > 1L) {
     stop("featureGeoms: features of more than one geometry type (",

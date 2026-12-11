@@ -244,11 +244,12 @@ adaptECCC <- function(lines = NULL, polys = NULL, fire = NULL,
   human <- function(v, geom, key) {
     v <- checkLayer(v, geom, c(idField, "Class"), caller)
     d <- terra::values(v)
-    checkIDs(d[[idField]], idField, paste0(caller, " (", key, ")"))
     yf <- intersect(c("Year_added", "HDYR"), names(d))
     if (!length(yf)) {
       stop(caller, ": ", key, " needs a Year_added or HDYR field", call. = FALSE)
     }
+    if (!nrow(d)) return(NULL)
+    checkIDs(d[[idField]], idField, paste0(caller, " (", key, ")"))
     id <- paste0(key, ":", d[[idField]])
     # Per feature: Year_added, and HDYR only where Year_added is blank.
     yr <- yearFromFields(d, yf, id, paste0(caller, " (", key, ")"))
@@ -266,6 +267,7 @@ adaptECCC <- function(lines = NULL, polys = NULL, fire = NULL,
                     list(polys, "polygons", "ecccHumanPolys"))) {
     if (is.null(spec[[1]])) next
     h <- human(spec[[1]], spec[[2]], spec[[3]])
+    if (is.null(h)) next
     features <- addAdapted(h$attr, h$v, h$id, features)
   }
   if (!is.null(fire)) {
@@ -281,9 +283,18 @@ adaptECCC <- function(lines = NULL, polys = NULL, fire = NULL,
     vintage <- sourceCoverage(key, sources, "coverageEnd", caller)
     v <- checkLayer(fire, "polygons", c(idField, "FIRE_YR_PD"), caller)
     d <- terra::values(v)
+    if (nrow(d)) features <- adaptSnapshot(d, v, key, vintage, idField, caller, features)
+  }
+  list(features = features, overrides = emptyOverrides())
+}
+
+# The fireSnapshot features of a non-empty layer-103 table.
+adaptSnapshot <- function(d, v, key, vintage, idField, caller, features) {
+  {
     checkIDs(d[[idField]], idField, paste0(caller, " (", key, ")"))
     id <- paste0(key, ":", d[[idField]])
-    raw <- trimws(as.character(d$FIRE_YR_PD))
+    rawField <- as.character(d$FIRE_YR_PD)
+    raw <- trimws(rawField)
     # The period is "<first>-<last>" or one year; both ends are real years.
     ends <- regmatches(raw, regexec("^([0-9]{4})(?:\\s*-\\s*([0-9]{4}))?$", raw))
     first <- suppressWarnings(as.integer(vapply(ends, function(m) m[2L] %||% NA_character_, "")))
@@ -302,13 +313,12 @@ adaptECCC <- function(lines = NULL, polys = NULL, fire = NULL,
            b[2], ", not: ", idList(paste0(id[bad], " = ", raw[bad])), call. = FALSE)
     }
     attr <- data.table::data.table(
-      featureID = id, type = "fireSnapshot", sourceType = raw, status = "active",
+      featureID = id, type = "fireSnapshot", sourceType = rawField, status = "active",
       yearOn = rep(as.integer(vintage), length(id)), origin = "observed",
-      source = key, sourceID = as.character(d[[idField]]), sourceDate = raw,
+      source = key, sourceID = as.character(d[[idField]]), sourceDate = rawField,
       yearBasis = "vintage", jurisdiction = "NT")
-    features <- addAdapted(attr, v, id, features)
+    addAdapted(attr, v, id, features)
   }
-  list(features = features, overrides = emptyOverrides())
 }
 
 #' Adapt the ECCC annual fire history layer
@@ -333,6 +343,7 @@ adaptECCCFireHistory <- function(fire, sources = registry("sources"),
   key <- "ecccFireHistory"
   v <- checkLayer(fire, "polygons", c(idField, yearField), caller)
   d <- terra::values(v)
+  if (!nrow(d)) return(list(features = newFeatures(), overrides = emptyOverrides()))
   checkIDs(d[[idField]], idField, paste0(caller, " (", key, ")"))
   id <- paste0(key, ":", d[[idField]])
   blank <- is.na(d[[yearField]]) | !nzchar(trimws(as.character(d[[yearField]])))
@@ -581,6 +592,13 @@ sourceUrl <- function(key, sources) {
 # source named when it is missing.
 sourceCoverage <- function(key, sources, col, caller) {
   v <- sources[[col]][match(key, sources$sourceKey)]
+  if (length(v) && !is.na(v)) {
+    b <- yearBounds()
+    if (!is.finite(v) || v != round(v) || v < b[1] || v > b[2]) {
+      stop(caller, ": ", col, " of source ", key, " must be a whole year from ", b[1],
+           " to ", b[2], ", not ", v, call. = FALSE)
+    }
+  }
   if (!length(v) || is.na(v)) {
     stop(caller, ": source ", key, " has no ", col, if (col == "coverageEnd") " (the snapshot vintage)",
          " in the sources registry; fill it from the layer's metadata, never from its records",

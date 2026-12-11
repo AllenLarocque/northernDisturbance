@@ -100,10 +100,11 @@ eccc <- function(fireYearOn = 2019L, line = TRUE) {
   g <- terra::vect(rect(5000, 4000, 7000, 6000), crs = crs)
   g$featureID <- "f1"
   addFeatures(x, data.frame(featureID = "f1", type = "fire", status = "active",
-                            yearOn = fireYearOn), g)
+                            yearOn = fireYearOn, source = "ecccFireHistory"), g)
 }
 zonesFor <- function(x, year = 2019L) {
-  buildInfluence(x, framework = "ecccBoreal", variant = "plan", year = year)
+  buildInfluence(x, framework = "ecccBoreal", variant = "plan", year = year,
+                 sources = fireTestSources())
 }
 unit10 <- function() {
   u <- terra::vect(rect(0, 0, 1e4, 1e4), crs = crs)
@@ -122,8 +123,8 @@ test_that("fire window: yearOn y-40 is out, y-39 and y are in, y+1 is out", {
   expect_equal(fireArea(2020L), 0)
   x <- eccc(NA_integer_, line = FALSE)
   expect_error(zonesFor(x), "fire.*yearOn")
-  expect_error(buildInfluence(eccc(), framework = "ecccBoreal", variant = "plan"),
-               "year")
+  expect_error(buildInfluence(eccc(), framework = "ecccBoreal", variant = "plan",
+                              sources = fireTestSources()), "year")
 })
 
 test_that("fire is unbuffered and overlaps human zones; human is buffered 500 m", {
@@ -268,7 +269,8 @@ test_that("uniform:M must equal the rules' zone width; rule formats are checked"
   rules <- registry("zoiRules")
   rules$zoiM[rules$framework == "ecccBoreal" & rules$type == "allSeasonRoad"] <- 400
   expect_error(buildInfluence(eccc(), rules = rules, framework = "ecccBoreal",
-                              variant = "plan", year = 2019L),
+                              variant = "plan", year = 2019L,
+                              sources = fireTestSources()),
                "uniform:500.*must be 500.*allSeasonRoad.*400 m")
   fw <- registry("frameworks")
   for (v in c("uniform:", "uniform:0", "uniform:-5", "uniform:abc", "other")) {

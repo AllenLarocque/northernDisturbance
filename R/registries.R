@@ -309,6 +309,24 @@ validateRegistry <- function(name, dt, unitSets = NULL) {
       fail("fireKind must be snapshot, annual or empty: ",
            idList(paste0(key[bad], " = ", dt$fireKind[bad])))
     }
+    # A fire source's kind is fixed by its adapter's contract.
+    want <- fireAdapterKinds[dt$adapter]
+    bad <- !is.na(want) & (is.na(dt$fireKind) | dt$fireKind != want)
+    if (any(bad)) {
+      fail("fireKind must be ", paste0(unique(want[bad]), collapse = "/"),
+           " for sources adapted by ", idList(unique(dt$adapter[bad])), ": ",
+           idList(paste0(key[bad], " = ", ifelse(is.na(dt$fireKind[bad]), "NA", dt$fireKind[bad]))))
+    }
+    # Coverage of a fire source is a range of real years.
+    b <- yearBounds()
+    for (col in c("coverageStart", "coverageEnd")) {
+      bad <- !is.na(dt$fireKind) & !is.na(dt[[col]]) &
+        (dt[[col]] < b[1] | dt[[col]] > b[2])
+      if (any(bad)) {
+        fail(col, " of a fire source must be a year from ", b[1], " to ", b[2], ": ",
+             idList(paste0(key[bad], " = ", dt[[col]][bad])))
+      }
+    }
   }
   if (name == "typeMaps" && any(!is.na(dt$defersToCodeClass))) {
     # Checked against the shipped disturbanceTypes registry.
@@ -646,3 +664,7 @@ checkRegistryOverrides <- function(ov, caller = "module") {
   }
   ov
 }
+
+# The fireKind each fire adapter requires of its source (see adaptECCC() and
+# adaptECCCFireHistory()).
+fireAdapterKinds <- c("adaptECCC:fire" = "snapshot", "adaptECCCFireHistory:fire" = "annual")
