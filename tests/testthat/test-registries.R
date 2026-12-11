@@ -2,7 +2,7 @@
 chainFrameworks <- function(parents = c(plan = NA, b = "plan", c = "b")) {
   data.table::data.table(
     framework = "fw", variant = names(parents), parentVariant = unname(parents),
-    unitsSource = "units", unitField = "unit", metric = "areaUnionKm2",
+    metric = "areaUnionKm2",
     bufferRule = "byType", mergeRule = "unionPrecedence", fireTreatment = "separate",
     specialFun = NA_character_, calibrated = TRUE, source = NA_character_,
     evidence = "test fixture"
@@ -19,7 +19,7 @@ chainRules <- function() {
 
 test_that("registryKeys() names every registry and its key columns", {
   k <- registryKeys()
-  expect_setequal(names(k), c("studyAreas", "herds", "sources", "typeMaps",
+  expect_setequal(names(k), c("studyAreas", "unitSets", "frameworkUnits", "herds", "sources", "typeMaps",
                               "disturbanceTypes", "zoiRules", "frameworks",
                               "thresholds"))
   expect_identical(k$zoiRules, c("type", "framework", "variant"))
@@ -84,7 +84,7 @@ test_that("seeded rows hold the agreed values, with NA for empty fields", {
 test_that("overrides replace a keyed row and append a new one", {
   ov <- data.table::data.table(
     studyArea = c("bathurstRAA", "testArea"), jurisdiction = c("NT", "YT"),
-    unitsSource = "cldfRAA", unitField = "RAA", crs = "ESRI:102002",
+    extentSource = "cldfRAA", unitSets = "cldfRAA", crs = "ESRI:102002",
     resM = c(100, 30), source = NA_character_, evidence = "test override"
   )
   dt <- registry("studyAreas", overrides = ov)
@@ -245,7 +245,7 @@ test_that("quoted empty CSV fields become NA, so variantChain still works", {
   on.exit(unlink(f))
   writeLines(c(
     paste(names(registryColumns("frameworks")), collapse = ","),
-    'fw,plan,"",units,unit,areaUnionKm2,byType,unionPrecedence,separate,"",TRUE,"","test fixture"'
+    'fw,plan,"",areaUnionKm2,byType,unionPrecedence,separate,"",TRUE,"","test fixture"'
   ), f)
   dt <- readRegistryFile("frameworks", f)
   expect_true(is.na(dt$parentVariant))
@@ -263,8 +263,8 @@ test_that("empty strings in overrides become NA", {
 
 test_that("integer columns in overrides become numeric", {
   ov <- data.table::data.table(
-    studyArea = "bathurstRAA", jurisdiction = "NT", unitsSource = "cldfRAA",
-    unitField = "RAA", crs = "ESRI:102002", resM = 100L, source = NA_character_,
+    studyArea = "bathurstRAA", jurisdiction = "NT", extentSource = "cldfRAA",
+    unitSets = "cldfRAA", crs = "ESRI:102002", resM = 100L, source = NA_character_,
     evidence = "test override"
   )
   dt <- registry("studyAreas", overrides = ov)
@@ -281,8 +281,8 @@ test_that("missing key values error, naming the column", {
   bad <- data.table::copy(rules)[1, variant := ""]
   expect_error(validateRegistry("zoiRules", bad), "key column variant has missing values")
   ov <- data.table::data.table(
-    studyArea = NA_character_, jurisdiction = "NT", unitsSource = "cldfRAA",
-    unitField = "RAA", crs = "ESRI:102002", resM = 1, source = NA_character_,
+    studyArea = NA_character_, jurisdiction = "NT", extentSource = "cldfRAA",
+    unitSets = "cldfRAA", crs = "ESRI:102002", resM = 1, source = NA_character_,
     evidence = "test override"
   )
   expect_error(registry("studyAreas", overrides = ov),

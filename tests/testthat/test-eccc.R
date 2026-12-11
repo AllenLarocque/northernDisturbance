@@ -197,7 +197,10 @@ test_that("shipped registries: ECCC rows and the thresholds metric column", {
                  paste0("/BiologicEcologic_LCC/MapServer/", ids[[k]], "$"), info = k)
   }
   sa <- registry("studyAreas")[studyArea == "nt1Boreal"]
-  expect_identical(c(sa$unitsSource, sa$unitField, sa$resM), c("ecccNT1Regions", "REGION", "250"))
+  expect_identical(c(sa$extentSource, sa$unitSets, sa$resM),
+                   c("ecccNT1Range", "nt1Range|nt1Regions", "250"))
+  us <- registry("unitSets")[unitSet == "nt1Regions"]
+  expect_identical(c(us$unitsSource, us$unitField), c("ecccNT1Regions", "REGION"))
   fw <- registry("frameworks")[framework == "ecccBoreal"]
   expect_identical(c(fw$variant, fw$metric, fw$bufferRule, fw$mergeRule, fw$fireTreatment),
                    c("plan", "percentDisturbed", "uniform:500", "unionFire", "merged:40"))

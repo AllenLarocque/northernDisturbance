@@ -270,7 +270,7 @@ test_that("a repaired bowtie overlapping another type gives no error", {
 childFrameworks <- function() {
   registry("frameworks", overrides = data.frame(
     framework = "bathurstCLDF", variant = "planChild", parentVariant = "plan",
-    unitsSource = "cldfRAA", unitField = "RAA", metric = "areaUnionKm2",
+    metric = "areaUnionKm2",
     bufferRule = "byType", mergeRule = "unionPrecedence",
     fireTreatment = "separate", specialFun = NA_character_, calibrated = NA,
     source = NA_character_, evidence = "test"))

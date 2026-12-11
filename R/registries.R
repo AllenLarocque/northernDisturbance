@@ -9,13 +9,15 @@
 registryKeys <- function() {
   list(
     studyAreas = "studyArea",
+    unitSets = "unitSet",
+    frameworkUnits = c("framework", "unitSet", "metric"),
     herds = "herd",
     sources = "sourceKey",
     typeMaps = c("sourceFamily", "sourceType"),
     disturbanceTypes = "type",
     zoiRules = c("type", "framework", "variant"),
     frameworks = c("framework", "variant"),
-    thresholds = c("framework", "unit", "tier")
+    thresholds = c("framework", "unit", "metric", "tier")
   )
 }
 
@@ -33,8 +35,19 @@ registryColumns <- function(name) {
   num <- "numeric"
   cols <- switch(
     checkRegistryName(name, "registryColumns"),
-    studyAreas = c(studyArea = chr, jurisdiction = chr, unitsSource = chr,
-                   unitField = chr, crs = chr, resM = num),
+    # extentSource: the sources key of the layer giving the study-area extent;
+    # unitSets: the unitSets keys reported in it, "|"-separated.
+    studyAreas = c(studyArea = chr, jurisdiction = chr, extentSource = chr,
+                   unitSets = chr, crs = chr, resM = num),
+    # A set of reporting units: the polygons of unitsSource, named by the
+    # values of unitField, or one unit named unitConst (exactly one of the two).
+    unitSets = c(unitSet = chr, unitsSource = chr, unitField = chr,
+                 unitConst = chr),
+    # Whether a framework's metric is tiered on a unit set (assignTier()).
+    # unitFilter: "|"-separated unit names that limit the rows tiered; NA for
+    # every unit of the set.
+    frameworkUnits = c(framework = chr, unitSet = chr, metric = chr,
+                       tiered = "logical", unitFilter = chr),
     herds = c(herd = chr, ecotype = chr, rangeSource = chr, frameworks = chr),
     sources = c(sourceKey = chr, url = chr, geometry = chr, licence = chr,
                 jurisdiction = chr, adapter = chr),
@@ -49,8 +62,7 @@ registryColumns <- function(name) {
     zoiRules = c(type = chr, framework = chr, variant = chr, zoiM = num,
                  zoiMaxM = num, priority = num, countsStatus = chr),
     frameworks = c(framework = chr, variant = chr, parentVariant = chr,
-                   unitsSource = chr, unitField = chr, metric = chr,
-                   bufferRule = chr, mergeRule = chr, fireTreatment = chr,
+                   metric = chr, bufferRule = chr, mergeRule = chr, fireTreatment = chr,
                    specialFun = chr, calibrated = "logical"),
     # A tier holds lower <= value < upper, or value <= upper when
     # upperInclusive is TRUE; the next tier's lower is then exclusive (see
@@ -171,7 +183,9 @@ keyString <- function(dt, keys) {
 #'   disturbanceTypes registry, and, for `zoiRules`, a
 #'   negative `zoiM`, `zoiMaxM < zoiM`, or a `countsStatus` entry
 #'   (pipe-separated) that is empty or not in [statusLevels()], and, for
-#'   `thresholds`, a missing `upperInclusive`, `tierOrder` or `metric`, and, for
+#'   `unitSets`, a missing `unitsSource` or not exactly one of `unitField` and
+#'   `unitConst`, and, for `frameworkUnits`, a missing `tiered` or a `unitFilter` on
+#'   an untiered row, and, for `thresholds`, a missing `upperInclusive`, `tierOrder` or `metric`, and, for
 #'   `frameworks`, a `bufferRule` that is not `byType` or `uniform:<M>`, a `mergeRule` that is
 #'   not `unionPrecedence` or `unionFire`, a `fireTreatment` that is not `separate` or `merged:<N>`
 #'   (N a whole number of years, 1 or more), and, for
@@ -236,6 +250,30 @@ validateRegistry <- function(name, dt) {
       tryCatch(parseRecoveryRule(dt$recoveryRule[i]), error = function(e) {
         fail("recoveryRule of ", key[i], ": ", conditionMessage(e))
       })
+    }
+  }
+  if (name == "unitSets") {
+    bad <- is.na(dt$unitsSource) | is.na(dt$unitField) == is.na(dt$unitConst)
+    if (any(bad)) {
+      fail("each unit set needs a unitsSource and exactly one of unitField and ",
+           "unitConst: ", idList(key[bad]))
+    }
+  }
+  if (name == "frameworkUnits") {
+    bad <- is.na(dt$tiered)
+    if (any(bad)) fail("tiered must be TRUE or FALSE: ", idList(key[bad]))
+    bad <- !is.na(dt$unitFilter) & (!dt$tiered | dt$unitFilter == "" |
+      grepl("^\\||\\|\\||\\|$", dt$unitFilter))
+    if (any(bad)) {
+      fail("unitFilter needs tiered TRUE and non-empty |-separated units: ",
+           idList(key[bad]))
+    }
+  }
+  if (name == "studyAreas") {
+    bad <- is.na(dt$extentSource) | is.na(dt$unitSets) | dt$unitSets == "" |
+      grepl("^\\||\\|\\||\\|$", dt$unitSets)
+    if (any(bad)) {
+      fail("extentSource and a |-separated unitSets are needed: ", idList(key[bad]))
     }
   }
   if (name == "thresholds") {
