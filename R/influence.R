@@ -123,7 +123,13 @@ featuresAtYear <- function(x, year) {
 #' @param sources The effective sources registry. [checkFireInputs()] runs
 #'   first, before any status or year subsetting, and stops on fire the
 #'   selected sources do not cover. Required under `merged:<N>` when `x` has
-#'   fire or `selectedSources` is given; otherwise `NULL` is fine.
+#'   fire or `selectedSources` is given; otherwise `NULL` is fine. When given,
+#'   [checkInventories()] runs before it: only the inventories and origins the
+#'   framework counts are used, and an observed feature from an unknown source,
+#'   or two alternative inventories, stop the call. The fire sources checked are
+#'   `selectedSources`, else those of `x` before this filtering. With `NULL`,
+#'   features that carry a `source` stop the call (their inventory is unknown, so
+#'   alternatives could be summed); features with no source need no registry.
 #' @param selectedSources The source keys the run selected (see
 #'   [checkFireInputs()]); `NULL` takes the sources of the features in `x`.
 #' @param allowProvisionalFire Passed to [checkFireInputs()]; set it only on
@@ -172,7 +178,24 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
          fw$fireTreatment, " when the features include fire or sources are selected; ",
          "it says what the selected fire sources cover")
   }
+  if (is.null(sources) && any(!is.na(x$attr$source))) {
+    # Without the registry the inventory of a feature is unknown, so which
+    # alternative counts cannot be told, and two alternatives would be summed.
+    fail("sources (the effective sources registry) is needed when features carry a ",
+         "source (", idList(unique(x$attr$source[!is.na(x$attr$source)])),
+         "): it says which inventory each belongs to, so that alternatives are not counted together")
+  }
   if (!is.null(sources)) {
+    # The fire sources the run selects: as given, else those of the input
+    # features, taken before inventory filtering so a source the framework
+    # does not count is still checked for coverage.
+    if (is.null(selectedSources)) {
+      selectedSources <- unique(x$attr$source[!is.na(x$attr$source)])
+    }
+    # Counted inventories and origins first: features a framework does not
+    # count must not feed the area, and alternatives are refused.
+    x <- checkInventories(x, framework, variant, frameworks = frameworks,
+                          sources = sources)
     checkFireInputs(x, year = year, fireYear = fireYear, sources = sources,
                     selectedSources = selectedSources, types = types,
                     fireTreatment = fw$fireTreatment,

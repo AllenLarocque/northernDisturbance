@@ -6,7 +6,7 @@ rect <- function(x0, y0, x1, y1) {
   sprintf("POLYGON ((%s %s, %s %s, %s %s, %s %s, %s %s))", x0, y0, x1, y0,
           x1, y1, x0, y1, x0, y0)
 }
-mkFeats <- function(wkt, type, yearOn = NA_integer_, widthM = NA_real_) {
+mkFeats <- function(wkt, type, yearOn = NA_integer_, widthM = NA_real_, simulated = FALSE) {
   n <- length(wkt)
   id <- paste0("g", seq_len(n))
   g <- terra::vect(wkt, crs = crs)
@@ -14,7 +14,9 @@ mkFeats <- function(wkt, type, yearOn = NA_integer_, widthM = NA_real_) {
   addFeatures(newFeatures(),
               data.frame(featureID = id, type = type, status = "active",
                          yearOn = as.integer(yearOn), widthM = widthM,
-                         source = ifelse(type == "fire", "ecccFireHistory", NA_character_)), g)
+                         origin = ifelse(type == "fire" & !simulated, "observed", "simulated"),
+                         source = ifelse(type == "fire" & !simulated, "ecccFireHistory",
+                                         NA_character_)), g)
 }
 ovr <- function(featureID, zoiM, framework = "ecccBoreal", variant = "plan") {
   data.frame(featureID = featureID, framework = framework, variant = variant,
@@ -31,7 +33,8 @@ fwChild <- function(...) {
     framework = "ecccBoreal", variant = "test", parentVariant = "plan",
     metric = NA_character_, bufferRule = NA_character_, mergeRule = NA_character_,
     fireTreatment = NA_character_, specialFun = NA_character_,
-    methodVerified = FALSE, source = NA_character_, evidence = "test", ...,
+    methodVerified = FALSE, countsInventories = NA_character_,
+    countsOrigins = NA_character_, source = NA_character_, evidence = "test", ...,
     stringsAsFactors = FALSE))
 }
 
@@ -49,7 +52,8 @@ test_that("frameworkMethod inherits the method along the chain; its own flags st
     framework = "ecccBoreal", variant = "test", parentVariant = "plan",
     metric = NA_character_, bufferRule = "uniform:1000", mergeRule = NA_character_,
     fireTreatment = NA_character_, specialFun = NA_character_,
-    methodVerified = FALSE, source = NA_character_, evidence = "test"))
+    methodVerified = FALSE, countsInventories = NA_character_,
+    countsOrigins = NA_character_, source = NA_character_, evidence = "test"))
   expect_identical(frameworkMethod("ecccBoreal", "test", fw2)$bufferRule, "uniform:1000")
   # The parent's methodVerified is not inherited.
   fw3 <- data.table::copy(registry("frameworks"))
@@ -110,7 +114,7 @@ test_that("an unresolved fireTreatment keeps fire; only explicit separate drops 
     zoiMaxM = NA_real_, priority = 1, countsStatus = "active",
     source = NA_character_, evidence = "test fixture"))
   x <- mkFeats(c(rect(0, 0, 1000, 1000), rect(5000, 5000, 6000, 6000)),
-               c("settlement", "fire"), c(2000L, 1900L))
+               c("settlement", "fire"), c(2000L, 1900L), simulated = TRUE)
   z <- buildInfluence(x, rules = rules, framework = "bathurstCLDF", variant = "plan",
                       frameworks = fw)
   expect_setequal(z$type, c("settlement", "fire"))
@@ -217,7 +221,7 @@ test_that("a counting type absent from disturbanceTypes errors", {
 
 test_that("separate drops fire before rule matching, with a message", {
   x <- mkFeats(c(rect(0, 0, 1000, 1000), rect(5000, 5000, 6000, 6000)),
-               c("settlement", "fire"), c(2000L, 2000L))
+               c("settlement", "fire"), c(2000L, 2000L), simulated = TRUE)
   expect_message(z <- buildInfluence(x, framework = "bathurstCLDF", variant = "plan"),
                  "fire")
   only <- buildInfluence(queryFeatures(x, featureID = "g1"), framework = "bathurstCLDF",
@@ -298,6 +302,7 @@ test_that("calibrated needs a verified method, the plan variant and a reference 
     framework = "bathurstCLDF", variant = "wider", parentVariant = "plan",
     metric = NA_character_, bufferRule = NA_character_, mergeRule = NA_character_,
     fireTreatment = NA_character_, specialFun = NA_character_, methodVerified = TRUE,
+    countsInventories = NA_character_, countsOrigins = NA_character_,
     source = NA_character_, evidence = "test"))
   out <- assignTier(rbind(fcRows(), fcRows("wider")), frameworks = child, role = "reference")
   expect_identical(out$calibrated, c(TRUE, FALSE))

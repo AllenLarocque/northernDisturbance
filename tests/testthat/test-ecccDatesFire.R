@@ -129,7 +129,8 @@ fireFeatures <- function(sourceKey = "ecccFireHistory", type = "fire", yearOn = 
   g$featureID <- "ff:1"
   addFeatures(newFeatures(),
               data.frame(featureID = "ff:1", type = type, status = "active",
-                         yearOn = yearOn, source = sourceKey), g[, "featureID"])
+                         yearOn = yearOn, origin = "observed",
+                         source = sourceKey), g[, "featureID"])
 }
 chk <- function(x = fireFeatures(), year = 2024L, fireYear = NA, sources = srcs(),
                 selected = "ecccFireHistory", treatment = "merged:40", prov = FALSE) {
@@ -232,7 +233,8 @@ test_that("buildInfluence: merged fire without a sources registry is an error", 
   expect_no_error(bi(newFeatures()))
   # Separate: never needed.
   expect_no_error(suppressMessages(
-    buildInfluence(snap, framework = "bathurstCLDF", variant = "plan", year = 2023L)))
+    buildInfluence(snap, framework = "bathurstCLDF", variant = "plan", year = 2023L,
+                   sources = srcs())))
 })
 
 test_that("buildInfluence: a snapshot counts at its vintage, and errors on either side", {
@@ -365,7 +367,8 @@ test_that("swapping the shipped fire adapters and kinds is rejected", {
   t <- rbind(t, data.table::data.table(
     sourceKey = "other", url = NA_character_, geometry = "polygons", licence = NA_character_,
     jurisdiction = "NT", adapter = "adaptECCC:fire", coverageStart = NA_real_,
-    coverageEnd = NA_real_, fireKind = "annual", source = NA_character_, evidence = "test"))
+    coverageEnd = NA_real_, fireKind = "annual", inventory = NA_character_,
+    coverageGroup = NA_character_, source = NA_character_, evidence = "test"))
   t[sourceKey == "ecccFire40", adapter := NA_character_]
   expect_error(validateRegistry("sources", t), "fireKind|shipped")
 })
