@@ -12,6 +12,15 @@ geomSets <- c(lines = "lines", polygons = "polygons", points = "points")
 #' The columns of the attribute table of a `disturbanceFeatures` object, in
 #' order, with the R class of each.
 #'
+#' `status` is the feature's **baseline status at load**, as its source (or
+#' the module that made it) gave it. It is never changed afterwards: later
+#' changes are dated rows of the `transitions` table (see [setStatus()]), and
+#' the status in a year, recovery included, is derived by [statusAt()]. No
+#' derived value (such as a recovery fraction) is stored.
+#'
+#' `yearOff` is an **observed** removal year from the source; a scheduled
+#' removal is a `removed` transition.
+#'
 #' `yearBasis` says what `yearOn` is: `onset` (the source's primary date
 #' field), `detection` (its fallback field, such as `HDYR`), `vintage` (the
 #' vintage of a snapshot layer) or `NA` (simulated and scenario features, and
@@ -24,15 +33,33 @@ featureColumns <- function() {
     featureID = "character", type = "character", sourceType = "character",
     status = "character", yearOn = "integer", yearOff = "integer",
     season = "character", widthM = "numeric", areaHa = "numeric",
-    recovery = "numeric", origin = "character", originModule = "character",
+    origin = "character", originModule = "character",
     source = "character", sourceID = "character", sourceDate = "character",
     yearBasis = "character", jurisdiction = "character"
   )
 }
 
+#' Transition table schema
+#'
+#' The columns of the `transitions` table of a `disturbanceFeatures` object,
+#' in order, with the R class of each. Each row is a dated change of one
+#' feature: from `year` on, its status is `status` and, when `type` is not
+#' `NA`, its type is `type` (`NA` leaves the type unchanged). `source` says
+#' where the change comes from (a scenario, a module, a document). See
+#' [setStatus()] and [statusAt()].
+#'
+#' @return A named character vector: column name to R class.
+#' @export
+transitionColumns <- function() {
+  c(featureID = "character", year = "integer", status = "character",
+    type = "character", source = "character")
+}
+
 #' Feature status vocabulary
 #'
 #' @return A character vector of the six allowed values of `status`.
+#'   `recovered` is derived by [statusAt()]; a source may load a feature as
+#'   recovered, but a transition can never set it.
 #' @export
 statusLevels <- function() {
   c("proposed", "authorized", "active", "inactive", "recovered", "removed")
@@ -46,19 +73,45 @@ seasonLevels <- function() {
   c("allYear", "winter")
 }
 
-# Brings a feature object made before `yearBasis` existed to the current
-# schema (a character NA basis; every other column untouched). Anything else
-# is returned as it is, for validateFeatures() to judge.
+# Brings a feature object of an older schema to the current one, and returns
+# any other object unchanged (for validateFeatures() to judge):
+# * no `transitions` component: an empty transitions table is added;
+# * a `recovery` attribute column (a stored derived value): it is dropped. A
+#   row with status `recovered` and a `yearOff` was written by the old
+#   ageFeatures(), so its yearOff is not an observed removal: that stops the
+#   call, naming the features, and the caller rebuilds them from source;
+# * no `yearBasis` column: a character NA basis is added.
+# Cheap for an object already in the current schema (no copy).
 upgradeFeatures <- function(x) {
   stopifnot(inherits(x, "disturbanceFeatures"))
-  cols <- names(featureColumns())
-  a <- x$attr
-  if (data.table::is.data.table(a) && identical(names(a), setdiff(cols, "yearBasis"))) {
-    a <- data.table::copy(a)
-    data.table::set(a, j = "yearBasis", value = NA_character_)
-    data.table::setcolorder(a, cols)
-    x$attr <- a
+  if (is.list(x) && is.null(x$transitions) && "attr" %in% names(x)) {
+    x$transitions <- emptyTransitions()
   }
+  a <- x$attr
+  if (!data.table::is.data.table(a)) return(x)
+  cols <- names(featureColumns())
+  if (identical(names(a), cols)) return(x)
+  have <- names(a)
+  if (anyDuplicated(have) ||
+      !setequal(setdiff(have, c("recovery", "yearBasis")), setdiff(cols, "yearBasis"))) {
+    return(x)
+  }
+  a <- data.table::copy(a)
+  if ("recovery" %in% have) {
+    if (all(c("status", "yearOff") %in% have)) {
+      aged <- a$status %in% "recovered" & !is.na(a$yearOff)
+      if (any(aged)) {
+        stop("upgradeFeatures: features stored as recovered with a yearOff by the old ",
+             "ageFeatures() (", sum(aged), " features): ", idList(a$featureID[aged]),
+             "; their yearOff is not an observed removal and their status is now ",
+             "derived by statusAt(): rebuild them from their source", call. = FALSE)
+      }
+    }
+    data.table::set(a, j = "recovery", value = NULL)
+  }
+  if (!"yearBasis" %in% names(a)) data.table::set(a, j = "yearBasis", value = NA_character_)
+  data.table::setcolorder(a, cols)
+  x$attr <- a
   x
 }
 
@@ -66,6 +119,11 @@ upgradeFeatures <- function(x) {
 emptyAttr <- function() {
   cols <- featureColumns()
   data.table::as.data.table(lapply(cols, function(cl) vector(cl, 0L)))
+}
+
+# A 0-row transitions table.
+emptyTransitions <- function() {
+  data.table::as.data.table(lapply(transitionColumns(), function(cl) vector(cl, 0L)))
 }
 
 # An empty geometry set with a single featureID column in featureCRS.
@@ -78,15 +136,17 @@ emptyGeom <- function(type) {
 
 #' Create an empty set of disturbance features
 #'
-#' A `disturbanceFeatures` object holds one attribute table and three geometry
-#' sets (lines, polygons, points) joined by `featureID`. Use the accessor
-#' functions ([addFeatures()], [setStatus()], [queryFeatures()],
+#' A `disturbanceFeatures` object holds one attribute table, three geometry
+#' sets (lines, polygons, points) joined by `featureID`, and a table of dated
+#' status and type transitions. Use the accessor functions ([addFeatures()],
+#' [mergeFeatures()], [setStatus()], [queryFeatures()], [statusAt()],
 #' [featureGeoms()]) rather than the internals.
 #'
 #' @return A `disturbanceFeatures` object with no features: a list of `attr`
-#'   (a 0-row `data.table` with the columns of [featureColumns()]) and `lines`,
+#'   (a 0-row `data.table` with the columns of [featureColumns()]), `lines`,
 #'   `polygons` and `points` (empty `SpatVector`s in `ESRI:102002`, each with a
-#'   single `featureID` column).
+#'   single `featureID` column) and `transitions` (a 0-row `data.table` with
+#'   the columns of [transitionColumns()]).
 #' @export
 newFeatures <- function() {
   structure(
@@ -94,7 +154,8 @@ newFeatures <- function() {
       attr = emptyAttr(),
       lines = emptyGeom("lines"),
       polygons = emptyGeom("polygons"),
-      points = emptyGeom("points")
+      points = emptyGeom("points"),
+      transitions = emptyTransitions()
     ),
     class = "disturbanceFeatures"
   )
@@ -104,8 +165,9 @@ newFeatures <- function() {
 #'
 #' Appends attribute rows and their geometry. Each geometry is routed to the
 #' `lines`, `polygons` or `points` set by [terra::geomtype()]. Schema columns
-#' missing from `attr` are filled with `NA` of the right class. The result is
-#' checked with [validateFeatures()].
+#' missing from `attr` are filled with `NA` of the right class. The
+#' transitions of `x` are kept. The result is checked with
+#' [validateFeatures()].
 #'
 #' @param x A `disturbanceFeatures` object.
 #' @param attr A `data.frame` of attribute rows; its columns must be in
@@ -164,65 +226,140 @@ addFeatures <- function(x, attr, geom) {
   validateFeatures(out)
 }
 
-#' Change the status of features
+#' Merge two sets of features
+#'
+#' Appends the features of `b` (attributes, geometry and transitions) to
+#' those of `a`. The two must not share a `featureID`. Objects of an older
+#' schema are upgraded first (see [validateFeatures()]). The result is
+#' checked with [validateFeatures()]: this is the one validation after a
+#' merge, so callers need not validate it again.
+#'
+#' @param a,b `disturbanceFeatures` objects.
+#' @return A `disturbanceFeatures` object with the features of both.
+#' @export
+mergeFeatures <- function(a, b) {
+  stopifnot(inherits(a, "disturbanceFeatures"), inherits(b, "disturbanceFeatures"))
+  a <- upgradeFeatures(a)
+  b <- upgradeFeatures(b)
+  out <- a
+  out$attr <- rbind(a$attr, b$attr)
+  for (set in geomSets) out[[set]] <- rbind(a[[set]], b[[set]])
+  out$transitions <- rbind(a$transitions, b$transitions)
+  validateFeatures(out)
+}
+
+#' Record a dated status or type change
+#'
+#' Appends one transition per feature to the `transitions` table: from
+#' `year` on, the feature's status is `status` and, when `type` is not `NA`,
+#' its type is `type`. The baseline attributes are never changed: not
+#' `status`, not `type`, and never `yearOff` (an observed removal; a
+#' scheduled removal is a `removed` transition). The status in a year is
+#' read with [statusAt()].
+#'
+#' Refused (the call stops): `recovered` (it is derived by [statusAt()]); a
+#' year before the feature's `yearOn`; a transition at or after a `removed`
+#' transition or an observed `yearOff` of the feature (no resurrection), and a
+#' `removed` transition before an existing later one; two different
+#' transitions of one feature in one year. Repeating a transition that is
+#' already recorded (same feature, year, status, type and source) is a no-op,
+#' so a retry is safe.
+#'
+#' To reactivate a feature whose type has changed (by a type transition or an
+#' operating-life expiry, see [statusAt()]) to a type that is not in use, give
+#' the in-use type as `type`: an `active` status of a type with `inUse`
+#' `FALSE` reads as `inactive`.
 #'
 #' @param x A `disturbanceFeatures` object.
 #' @param featureID Character vector of feature IDs to change.
-#' @param status One value of [statusLevels()].
-#' @param year Integer year of the change. Required for `removed` and
-#'   `recovered`, which set `yearOff` to `year`; otherwise unused.
-#' @return `x` with `status` and `yearOff` updated: `removed` and `recovered`
-#'   set `yearOff` to `year`; every other status clears it to `NA`.
+#' @param status One value of [statusLevels()] other than `recovered`.
+#' @param year The year of the change: a single whole year from 1 to 9999.
+#' @param type `NA` (the type is unchanged) or the new type.
+#' @param source A single non-empty string: where the change comes from
+#'   (scenario, module or document).
+#' @return `x` with the transitions appended, checked with
+#'   [validateFeatures()].
 #' @export
-setStatus <- function(x, featureID, status, year) {
+setStatus <- function(x, featureID, status, year, type = NA_character_, source) {
+  stopifnot(inherits(x, "disturbanceFeatures"))
   x <- upgradeFeatures(x)
-  if (length(status) != 1L || !status %in% statusLevels()) {
-    stop("setStatus: status must be one of ",
-         paste(statusLevels(), collapse = ", "), call. = FALSE)
+  fail <- function(...) stop("setStatus: ", ..., call. = FALSE)
+  allowed <- setdiff(statusLevels(), "recovered")
+  if (length(status) != 1L || !is.character(status) || is.na(status)) {
+    fail("status must be one of ", paste(allowed, collapse = ", "))
   }
-  ids <- as.character(featureID)
+  if (identical(status, "recovered")) {
+    fail("status recovered is derived by statusAt() from the type's recoveryRule; ",
+         "it cannot be set")
+  }
+  if (!status %in% allowed) fail("status must be one of ", paste(allowed, collapse = ", "))
+  if (missing(year)) fail("year (the year of the change) is required")
+  year <- checkYear(year, "setStatus")
+  if (length(type) != 1L || !(is.character(type) || is.na(type)) ||
+      (!is.na(type) && !nzchar(type))) {
+    fail("type must be NA (unchanged) or a single type name")
+  }
+  if (missing(source) || length(source) != 1L || !is.character(source) || is.na(source) ||
+      !nzchar(source)) {
+    fail("source (where the change comes from) must be a single non-empty string")
+  }
+  ids <- unique(as.character(featureID))
   unknown <- setdiff(ids, x$attr$featureID)
-  if (length(unknown)) {
-    stop("setStatus: unknown featureID: ", idList(unknown), call. = FALSE)
-  }
-  attr <- data.table::copy(x$attr)
-  rows <- which(attr$featureID %in% ids)
-  data.table::set(attr, i = rows, j = "status", value = status)
-  if (status %in% c("removed", "recovered")) {
-    if (missing(year) || !is.numeric(year) || length(year) != 1L ||
-        is.na(year) || year != round(year)) {
-      stop("setStatus: a single whole year is required for status ", status,
-           call. = FALSE)
-    }
-    data.table::set(attr, i = rows, j = "yearOff", value = as.integer(year))
-  } else {
-    data.table::set(attr, i = rows, j = "yearOff", value = NA_integer_)
-  }
-  x$attr <- attr
-  validateFeatures(x)
+  if (length(unknown)) fail("unknown featureID: ", idList(unknown))
+  if (!length(ids)) return(x)
+  new <- data.table::data.table(featureID = ids, year = year, status = status,
+                                type = as.character(type), source = source)
+  tr <- x$transitions
+  # An identical row already recorded is a no-op (a same-year retry).
+  done <- new[tr, on = names(transitionColumns()), which = TRUE, nomatch = NULL]
+  if (length(done)) new <- new[-unique(done)]
+  if (!nrow(new)) return(x)
+  x$transitions <- rbind(tr, new)
+  # Only the transitions changed: check them against the attributes, not the
+  # whole object (the geometry checks are the costly part).
+  checkTransitions(x$transitions, x$attr, fail = fail)
+  x
 }
 
 #' Select features
 #'
-#' Keeps the features matching every supplied filter. `NULL` means no filter.
+#' Keeps the features matching every supplied filter, with their geometry
+#' and their transitions. `NULL` means no filter.
 #'
 #' @param x A `disturbanceFeatures` object.
-#' @param type,status,featureID Character vectors of values to keep.
-#' @return A `disturbanceFeatures` object with the matching attribute rows and
-#'   their geometry.
+#' @param type Character vector of baseline types to keep (the `type`
+#'   column; the type in a year is given by [statusAt()]).
+#' @param status Character vector of statuses to keep: the status in `year`
+#'   from [statusAt()], so `year` is required with it.
+#' @param featureID Character vector of feature IDs to keep.
+#' @param year The year `status` refers to.
+#' @param types A disturbanceTypes registry, for [statusAt()].
+#' @return A `disturbanceFeatures` object with the matching attribute rows,
+#'   their geometry, and the transitions of the kept features.
 #' @export
-queryFeatures <- function(x, type = NULL, status = NULL, featureID = NULL) {
+queryFeatures <- function(x, type = NULL, status = NULL, featureID = NULL, year = NULL,
+                          types = NULL) {
   x <- upgradeFeatures(x)
   keep <- rep(TRUE, nrow(x$attr))
   if (!is.null(type)) keep <- keep & x$attr$type %in% type
-  if (!is.null(status)) keep <- keep & x$attr$status %in% status
+  if (!is.null(status)) {
+    if (is.null(year)) {
+      stop("queryFeatures: year is needed with status: status is derived for a year ",
+           "(see statusAt())", call. = FALSE)
+    }
+    if (is.null(types)) types <- registry("disturbanceTypes")
+    keep <- keep & statusAt(x, year, types)$status %in% status
+  }
   if (!is.null(featureID)) keep <- keep & x$attr$featureID %in% featureID
+  if (all(keep)) return(x)
   ids <- x$attr$featureID[keep]
   x$attr <- x$attr[keep]
   for (set in geomSets) {
     g <- x[[set]]
     x[[set]] <- g[g$featureID %in% ids, ]
   }
+  tr <- x$transitions
+  x$transitions <- tr[tr$featureID %in% ids]
   x
 }
 
@@ -231,7 +368,8 @@ queryFeatures <- function(x, type = NULL, status = NULL, featureID = NULL) {
 #' Combines the geometry sets into one `SpatVector` and joins the attribute
 #' table on `featureID`. A `SpatVector` holds a single geometry type, so the
 #' features must all be lines, all polygons or all points: select them first
-#' with [queryFeatures()] if needed.
+#' with [queryFeatures()] if needed. The attributes are the baseline ones;
+#' the status and type in a year come from [statusAt()].
 #'
 #' @param x A `disturbanceFeatures` object.
 #' @return A `SpatVector` in `ESRI:102002` with the columns of
@@ -248,6 +386,21 @@ featureGeoms <- function(x) {
   g <- if (length(sets)) sets[[1]] else x$polygons
   terra::values(g) <- as.data.frame(x$attr[match(g$featureID, x$attr$featureID)])
   g
+}
+
+# The bounds of a public year (statusAt(), setStatus(), buildInfluence()).
+publicYearBounds <- c(1L, 9999L)
+
+# Stops unless `year` is a single finite whole number within publicYearBounds;
+# returns it as integer.
+checkYear <- function(year, caller, what = "year") {
+  b <- publicYearBounds
+  if (length(year) != 1L || !is.numeric(year) || is.na(year) || !is.finite(year) ||
+      year != round(year) || year < b[1] || year > b[2]) {
+    stop(caller, ": ", what, " must be a single whole year from ", b[1], " to ", b[2],
+         ", not ", paste(format(year), collapse = ", "), call. = FALSE)
+  }
+  as.integer(year)
 }
 
 # TRUE if a column holds the schema class. Integer is accepted for numeric.

@@ -1,27 +1,44 @@
 #' Check a set of disturbance features
 #'
-#' Checks the schema and the rules that join attributes and geometry. Stops at
-#' the first failing rule, with a message that names the rule and up to 10
-#' offending `featureID`s.
+#' Checks the schema and the rules that join attributes, geometry and
+#' transitions. Stops at the first failing rule, with a message that names the
+#' rule and up to 10 offending `featureID`s.
 #'
 #' Rules: the object structure; the attribute columns and their classes; a
 #' non-empty, unique `featureID`; `status` in [statusLevels()]; `season` in
-#' [seasonLevels()] or `NA`; `recovery` in 0-1 or `NA`; `yearBasis` `onset`, `detection`, `vintage` or `NA`; `yearOff` not before
-#' `yearOn`; each geometry set in `ESRI:102002`, of its own geometry type,
-#' with a single `featureID` column and no empty geometry; every attribute
-#' row has exactly one geometry and every geometry has an attribute row; and,
-#' if `types` is given, `type` is one of them.
+#' [seasonLevels()] or `NA`; `yearBasis` `onset`, `detection`, `vintage` or
+#' `NA`; `yearOff` not before `yearOn`; each geometry set in `ESRI:102002`, of
+#' its own geometry type, with a single `featureID` column and no empty
+#' geometry; every attribute row has exactly one geometry and every geometry
+#' has an attribute row; the transitions table (see [transitionColumns()]):
+#' its columns and classes, a known `featureID`, a whole `year` from 1 to
+#' 9999 not before the feature's `yearOn` and before its observed `yearOff`,
+#' a `status` in [statusLevels()] other than `recovered`, a non-empty
+#' `source`, at most one transition per feature and year, and none after a
+#' `removed` transition; and, if `types` is given, every `type` (baseline and
+#' transition) is one of them.
+#'
+#' Validate an object once, when it is loaded or built and after each merge
+#' ([addFeatures()] and [mergeFeatures()] do it); the readers
+#' ([statusAt()], [buildInfluence()]) do not validate again.
 #'
 #' @param x A `disturbanceFeatures` object in the current schema. This check is
-#'   strict: an object made before `yearBasis` existed fails it. The package's
-#'   own functions upgrade such objects when they process them (`NA` basis);
-#'   to validate one first, pass it through [queryFeatures()] or [addFeatures()]
-#'   with no change.
+#'   strict: an object of an older schema (no `transitions`, a stored
+#'   `recovery` column, or no `yearBasis`) fails it unless `upgrade` is `TRUE`.
+#'   The package's readers ([statusAt()], [buildInfluence()], [queryFeatures()]
+#'   and the other accessors) bring such an object up to date when they read
+#'   it, with the same stop on rows stored recovered by the old ageing.
 #' @param types Optional allowed values of `type`: a character vector, or a
 #'   `data.frame` with a `type` column (such as a disturbance-type registry).
-#' @return `x`, invisibly.
+#' @param upgrade `TRUE` to bring an object of an older schema to the current
+#'   one first: an empty transitions table is added, the `recovery` column is
+#'   dropped and a missing `yearBasis` becomes `NA`. A row with status
+#'   `recovered` and a `yearOff` (written by the old `ageFeatures()`, so not
+#'   an observed removal) stops the call, naming the features: rebuild them
+#'   from source.
+#' @return `x` (upgraded when `upgrade` is `TRUE`), invisibly.
 #' @export
-validateFeatures <- function(x, types = NULL) {
+validateFeatures <- function(x, types = NULL, upgrade = FALSE) {
   fail <- function(rule, ids = character(0)) {
     msg <- paste0("validateFeatures: ", rule)
     if (length(ids)) {
@@ -34,10 +51,16 @@ validateFeatures <- function(x, types = NULL) {
       !all(c("attr", geomSets) %in% names(x))) {
     fail("structure: not a disturbanceFeatures object with attr, lines, polygons, points")
   }
+  if (!isTRUE(upgrade) && !isFALSE(upgrade)) fail("upgrade must be TRUE or FALSE")
+  if (upgrade) x <- upgradeFeatures(x)
   a <- x$attr
   if (!data.table::is.data.table(a)) fail("structure: attr is not a data.table")
 
   cols <- featureColumns()
+  if (is.null(x$transitions) || "recovery" %in% names(a) || !"yearBasis" %in% names(a)) {
+    fail("schema: an object of an older schema (no transitions table, a stored recovery ",
+         "column, or no yearBasis); pass upgrade = TRUE to bring it to the current schema")
+  }
   if (!identical(names(a), names(cols))) {
     fail(paste0("columns: attr columns must be, in order: ",
                 paste(names(cols), collapse = ", ")))
@@ -67,8 +90,6 @@ validateFeatures <- function(x, types = NULL) {
     fail(paste0("season must be NA or one of ", paste(seasonLevels(), collapse = ", ")),
          id[bad])
   }
-  bad <- !is.na(a$recovery) & (a$recovery < 0 | a$recovery > 1)
-  if (any(bad)) fail("recovery must be NA or within 0-1", id[bad])
   bad <- !is.na(a$yearBasis) & !a$yearBasis %in% yearBasisLevels()
   if (any(bad)) {
     fail(paste0("yearBasis must be NA or one of ",
@@ -110,7 +131,80 @@ validateFeatures <- function(x, types = NULL) {
     bad <- !a$type %in% types
     if (any(bad)) fail("unknown type", id[bad])
   }
+  checkTransitions(x$transitions, a, fail = function(...) fail(...), types = types)
   invisible(x)
+}
+
+# Checks a transitions table against the attribute table `a` (see
+# validateFeatures() for the rules). `fail(rule, ids)` stops; `types` is NULL
+# or a character vector of allowed types.
+checkTransitions <- function(tr, a, fail, types = NULL) {
+  stopRule <- function(rule, ids = character(0)) {
+    if (length(ids)) {
+      rule <- paste0(rule, " (", length(unique(ids)), " features): ", idList(ids))
+    }
+    fail(paste0("transitions: ", rule))
+  }
+  if (!data.table::is.data.table(tr)) stopRule("not a data.table")
+  cols <- transitionColumns()
+  if (!identical(names(tr), names(cols))) {
+    stopRule(paste0("columns must be, in order: ", paste(names(cols), collapse = ", ")))
+  }
+  badClass <- names(cols)[!mapply(function(col, cl) {
+    switch(cl, character = is.character(col), integer = is.integer(col))
+  }, tr, cols)]
+  if (length(badClass)) {
+    stopRule(paste0("column class: ", paste0(badClass, " should be ", cols[badClass],
+                                             collapse = "; ")))
+  }
+  if (!nrow(tr)) return(invisible(TRUE))
+  id <- tr$featureID
+  bad <- is.na(id) | !id %in% a$featureID
+  if (any(bad)) stopRule("featureID not in the attribute table", id[bad])
+  b <- publicYearBounds
+  bad <- is.na(tr$year) | tr$year < b[1] | tr$year > b[2]
+  if (any(bad)) stopRule(paste0("year must be a whole year from ", b[1], " to ", b[2]), id[bad])
+  bad <- is.na(tr$status) | !tr$status %in% setdiff(statusLevels(), "recovered")
+  if (any(bad)) {
+    stopRule(paste0("status must be one of ",
+                    paste(setdiff(statusLevels(), "recovered"), collapse = ", "),
+                    " (recovered is derived by statusAt())"), id[bad])
+  }
+  bad <- !is.na(tr$type) & !nzchar(tr$type)
+  if (any(bad)) stopRule("type must be NA (unchanged) or a type name", id[bad])
+  if (!is.null(types)) {
+    bad <- !is.na(tr$type) & !tr$type %in% types
+    if (any(bad)) {
+      stopRule(paste0("unknown type ", idList(unique(tr$type[bad]))), id[bad])
+    }
+  }
+  bad <- is.na(tr$source) | !nzchar(tr$source)
+  if (any(bad)) stopRule("source (where the change comes from) is missing", id[bad])
+  bad <- duplicated(tr, by = c("featureID", "year"))
+  if (any(bad)) {
+    stopRule("two different transitions of one feature in one year", id[bad])
+  }
+  m <- match(id, a$featureID)
+  on <- a$yearOn[m]
+  bad <- !is.na(on) & tr$year < on
+  if (any(bad)) stopRule("a transition before the feature's entry (yearOn)", id[bad])
+  off <- a$yearOff[m]
+  bad <- !is.na(off) & tr$year >= off
+  if (any(bad)) {
+    stopRule("a transition at or after the feature's observed yearOff (no resurrection)",
+             id[bad])
+  }
+  rem <- tr[tr$status == "removed"]
+  if (nrow(rem)) {
+    rem <- rem[order(rem$year)]
+    rem <- rem[!duplicated(rem$featureID)]
+    ry <- rem$year[match(id, rem$featureID)]
+    bad <- !is.na(ry) & tr$year > ry
+    if (any(bad)) {
+      stopRule("a transition after a removed transition (no resurrection)", id[bad])
+    }
+  }
+  invisible(TRUE)
 }
 
 #' Check a feature override table

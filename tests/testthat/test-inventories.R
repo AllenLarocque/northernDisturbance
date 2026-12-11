@@ -193,7 +193,8 @@ test_that("checkFireInputs: fire sources of different coverage groups are each c
 # --- Fix round 1 ---------------------------------------------------------------
 test_that("omitting sources never double counts: inventory provenance needs the registry", {
   fp <- invFeats(c(0, 50000), source = c("cldfFootprint", "ilcAreas"))
-  expect_error(buildInfluence(fp, framework = "bathurstCLDF", variant = "plan"), "sources")
+  expect_error(buildInfluence(fp, framework = "bathurstCLDF", variant = "plan", year = 2020L),
+               "sources")
   ilc <- invFeats(c(0, 50000), source = c("ilcAreas", "ecccHumanPolys"))
   expect_error(buildInfluence(ilc, framework = "ecccBoreal", variant = "plan", year = 2020L),
                "sources")
@@ -201,14 +202,16 @@ test_that("omitting sources never double counts: inventory provenance needs the 
   # inventory cannot be checked without the registry.
   for (src in c("cldfFootprint", "ilcAreas")) {
     expect_error(buildInfluence(invFeats(0, src), framework = "bathurstCLDF",
-                                variant = "plan"), "sources")
+                                variant = "plan", year = 2020L), "sources")
     # ... and pass with it.
     expect_no_error(buildInfluence(invFeats(0, src), framework = "bathurstCLDF",
-                                   variant = "plan", sources = registry("sources")))
+                                   variant = "plan", sources = registry("sources"),
+                                   year = 2020L))
   }
   # Features with no source (simulated, or hand-built) still need none.
   expect_no_error(buildInfluence(invFeats(0, NA_character_, origin = "simulated"),
-                                 framework = "bathurstCLDF", variant = "plan"))
+                                 framework = "bathurstCLDF", variant = "plan",
+                                 year = 2020L))
 })
 
 test_that("inferred fire selection is taken before inventory filtering", {

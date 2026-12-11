@@ -21,9 +21,9 @@ ov <- function(featureID, zoiM, priority = NA_real_, framework = "bathurstCLDF",
              evidence = "test")
 }
 area <- function(v) sum(terra::expanse(v, unit = "m", transform = FALSE))
-bi <- function(x, overrides = NULL, ...) {
+bi <- function(x, overrides = NULL, year = 2020L, ...) {
   buildInfluence(x, overrides = overrides, framework = "bathurstCLDF",
-                 variant = "plan", ...)
+                 variant = "plan", year = year, ...)
 }
 q <- 30L # buildInfluence default quadsegs
 
@@ -78,7 +78,7 @@ test_that("features of non-counting status contribute nothing", {
   out <- bi(x)
   b <- terra::buffer(terra::vect(sq(40000), crs = crs), 15000, quadsegs = q)
   expect_equal(sum(out$area_m2), area(b), tolerance = 1e-6)
-  only <- bi(queryFeatures(x, status = "proposed"))
+  only <- bi(queryFeatures(x, status = "proposed", year = 2020L))
   expect_equal(nrow(only), 0)
 })
 
@@ -118,6 +118,8 @@ test_that("overrides of features not in x (filtered out by year) are ignored", {
   o <- ov(c("f1", "f2"), c(0, 0))
   out <- bi(featuresAtYear(x, 2019), overrides = o)
   expect_equal(out$area_m2, 500 * 500)
+  # The whole object with the year gives the same: f2 is not there in 2019.
+  expect_equal(bi(x, overrides = o, year = 2019L)$area_m2, 500 * 500)
 })
 
 test_that("lines are buffered by half their width, or half the type default", {
@@ -281,7 +283,7 @@ test_that("overrides follow the variant chain; the most specific wins", {
   x <- feats(c(sq(0), sq(50000)), type = "mineralExploration")
   o <- rbind(ov(c("f1", "f2"), c(2000, 2000)), ov("f2", 0, variant = "planChild"))
   out <- buildInfluence(x, overrides = o, framework = "bathurstCLDF",
-                        variant = "planChild", frameworks = childFrameworks())
+                        variant = "planChild", frameworks = childFrameworks(), year = 2020L)
   # f1 inherits the plan override (2000 m); f2 takes the child's (0 m).
   b <- terra::buffer(terra::vect(sq(0), crs = crs), 2000, quadsegs = q)
   expect_equal(out$area_m2, area(b) + 500 * 500, tolerance = 1e-6)

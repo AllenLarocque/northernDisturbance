@@ -72,8 +72,13 @@ registryColumns <- function(name) {
                  defersToCodeClass = chr),
     # metricGroup: how the type counts in percent metrics and the fire window,
     # `human` or `fire` (see metricGroupLevels()); independent of `class`.
+    # recoveryRule: see parseRecoveryRule(). inUse: FALSE for a type closed by
+    # definition (mineClosed): an active feature of it reads as inactive.
+    # operatingLife: empty, or fixedLife:<N> / fixedLife:<N>><newType>, the
+    # life of a simulated feature (see parseOperatingLife() and statusAt()).
     disturbanceTypes = c(type = chr, class = chr, metricGroup = chr, defaultWidthM = num,
-                         recoveryRule = chr, vegSeverity = num,
+                         recoveryRule = chr, inUse = "logical", operatingLife = chr,
+                         vegSeverity = num,
                          vegSeverityBasis = chr, vegPrescription = chr),
     zoiRules = c(type = chr, framework = chr, variant = chr, zoiM = num,
                  zoiMaxM = num, priority = num, countsStatus = chr),
@@ -221,7 +226,7 @@ applyOverrides <- function(name, dt, ov, unitSets = NULL) {
     data.table::set(ov, j = nm, value = asColumnClass(dt[[nm]][m], cols[[nm]]))
   }
   data.table::setcolorder(ov, names(cols))
-  validateRegistry(name, ov, unitSets = unitSets)
+  validateRegistry(name, ov, unitSets = unitSets, .partial = TRUE)
   rbind(dt[!ov, on = keys], ov)
 }
 
@@ -261,10 +266,15 @@ keyString <- function(dt, keys) {
 #'   `frameworks`, a `bufferRule` that is not `byType` or `uniform:<M>`, a `mergeRule` that is
 #'   not `unionPrecedence` or `unionFire`, a `fireTreatment` that is not `separate` or `merged:<N>`
 #'   (N a whole number of years, 1 to 200), and, for
-#'   `disturbanceTypes`, a `recoveryRule` that [parseRecoveryRule()] rejects or a
+#'   `disturbanceTypes`, a `recoveryRule` that [parseRecoveryRule()] rejects, an
+#'   `operatingLife` that [parseOperatingLife()] rejects or whose new type is
+#'   not a type of the table, a missing `inUse`, or a
 #'   `metricGroup` that is missing or not `human` or `fire`.
+#' @param .partial Internal: `TRUE` for the rows of an override table, whose
+#'   references to other rows (an `operatingLife` new type) are checked once
+#'   the table is merged.
 #' @export
-validateRegistry <- function(name, dt, unitSets = NULL) {
+validateRegistry <- function(name, dt, unitSets = NULL, .partial = FALSE) {
   checkRegistryName(name, "validateRegistry")
   stopifnot(is.data.frame(dt))
   fail <- function(...) stop("validateRegistry: ", name, ": ", ..., call. = FALSE)
@@ -390,6 +400,17 @@ validateRegistry <- function(name, dt, unitSets = NULL) {
       tryCatch(parseRecoveryRule(dt$recoveryRule[i]), error = function(e) {
         fail("recoveryRule of ", key[i], ": ", conditionMessage(e))
       })
+    }
+    bad <- is.na(dt$inUse)
+    if (any(bad)) fail("inUse must be TRUE or FALSE: ", idList(key[bad]))
+    for (i in seq_len(nrow(dt))) {
+      life <- tryCatch(parseOperatingLife(dt$operatingLife[i]), error = function(e) {
+        fail("operatingLife of ", key[i], ": ", conditionMessage(e))
+      })
+      if (!.partial && !is.na(life$newType) && !life$newType %in% dt$type) {
+        fail("operatingLife of ", key[i], ": new type ", life$newType,
+             " is not a type of the registry")
+      }
     }
   }
   if (name == "unitSets") {
@@ -711,14 +732,22 @@ sampleZoi <- function(rules, seed) {
 #'   `names(registryKeys())`.
 #' @param caller Name used to prefix error messages (usually the module).
 #' @return `ov`, unchanged. Stops if `ov` is not `NULL` or a named list (a
-#'   `data.frame` is not accepted), or has an unknown registry name.
+#'   `data.frame` is not accepted), or has an empty, `NA`, duplicate or
+#'   unknown registry name.
 #' @export
 checkRegistryOverrides <- function(ov, caller = "module") {
   if (is.null(ov)) return(NULL)
   known <- names(registryKeys())
-  if (!is.list(ov) || is.data.frame(ov) || is.null(names(ov)) || any(!nzchar(names(ov)))) {
+  nms <- names(ov)
+  if (!is.list(ov) || is.data.frame(ov) || is.null(nms) || anyNA(nms) || any(!nzchar(nms))) {
     stop(caller, ": registryOverrides must be a named list of data.tables, named by ",
-         "registry (", paste(known, collapse = ", "), ")", call. = FALSE)
+         "registry (", paste(known, collapse = ", "), "), with no empty or NA name",
+         call. = FALSE)
+  }
+  if (anyDuplicated(nms)) {
+    stop(caller, ": registryOverrides has a duplicate registry name: ",
+         paste(unique(nms[duplicated(nms)]), collapse = ", "),
+         "; put all overrides of a registry in one table", call. = FALSE)
   }
   bad <- setdiff(names(ov), known)
   if (length(bad)) {
