@@ -130,3 +130,5 @@
 * Task 21 fix round 2: the shipped fire sources keep their `fireKind` whatever
   an override does to their adapter field; `checkFireInputs()` no longer
   upgrades the feature schema; the snapshot `sourceType` stays trimmed.
+* Task 21 fix round 3: a source's (key, adapter, fireKind) must be an allowed
+  combination; swapping the shipped fire adapters and kinds is rejected.

@@ -311,16 +311,27 @@ validateRegistry <- function(name, dt, unitSets = NULL) {
       fail("fireKind must be snapshot, annual or empty: ",
            idList(paste0(key[bad], " = ", dt$fireKind[bad])))
     }
-    # A fire source's kind is fixed by its adapter's contract.
-    want <- fireAdapterKinds[dt$adapter]
-    byKey <- fireKeyKinds[dt$sourceKey]
-    want <- ifelse(is.na(want), byKey, want)
-    bad <- !is.na(want) & (is.na(dt$fireKind) | dt$fireKind != want)
-    if (any(bad)) {
-      fail("fireKind must be ", paste0(unique(want[bad]), collapse = "/"),
-           " for the shipped fire sources and for sources adapted by ",
-           idList(names(fireAdapterKinds)), ": ",
-           idList(paste0(key[bad], " = ", ifelse(is.na(dt$fireKind[bad]), "NA", dt$fireKind[bad]))))
+    # One invariant: (sourceKey, adapter, fireKind) of a fire source must be an
+    # allowed combination. A shipped fire key has exactly its shipped adapter
+    # and kind; any other source using a fire adapter must have that adapter's
+    # kind. The two are checked independently, so a swap fails on both.
+    isEmpty <- function(v) is.na(v)
+    same <- function(a, b) (isEmpty(a) & isEmpty(b)) | (!isEmpty(a) & !isEmpty(b) & a == b)
+    ki <- match(dt$sourceKey, fireSourceTriples$sourceKey)
+    badKey <- !is.na(ki) & !(same(dt$adapter, fireSourceTriples$adapter[ki]) &
+                               same(dt$fireKind, fireSourceTriples$fireKind[ki]))
+    if (any(badKey)) {
+      fail("a shipped fire source must keep its adapter and fireKind (",
+           idList(paste0(fireSourceTriples$sourceKey, ": ", fireSourceTriples$adapter,
+                         " / ", fireSourceTriples$fireKind)), "): ",
+           idList(paste0(key[badKey], " = ", ifelse(is.na(dt$adapter[badKey]), "NA", dt$adapter[badKey]),
+                         " / ", ifelse(is.na(dt$fireKind[badKey]), "NA", dt$fireKind[badKey]))))
+    }
+    ai <- match(dt$adapter, fireSourceTriples$adapter)
+    badAd <- !is.na(ai) & !same(dt$fireKind, fireSourceTriples$fireKind[ai])
+    if (any(badAd)) {
+      fail("fireKind does not match the adapter (adaptECCC:fire is snapshot, ",
+           "adaptECCCFireHistory:fire is annual): ", idList(key[badAd]))
     }
     # Coverage of a fire source is a range of real years.
     b <- yearBounds()
@@ -670,10 +681,9 @@ checkRegistryOverrides <- function(ov, caller = "module") {
   ov
 }
 
-# The fireKind each fire adapter requires of its source (see adaptECCC() and
-# adaptECCCFireHistory()).
-fireAdapterKinds <- c("adaptECCC:fire" = "snapshot", "adaptECCCFireHistory:fire" = "annual")
-
-# The fireKind of each shipped fire source key, whatever its adapter field says
-# (an override cannot clear it to drop the source out of the coverage check).
-fireKeyKinds <- c(ecccFire40 = "snapshot", ecccFireHistory = "annual")
+# The shipped fire sources: key, adapter and fireKind move together (see
+# validateRegistry()).
+fireSourceTriples <- data.frame(
+  sourceKey = c("ecccFire40", "ecccFireHistory"),
+  adapter = c("adaptECCC:fire", "adaptECCCFireHistory:fire"),
+  fireKind = c("snapshot", "annual"), stringsAsFactors = FALSE)

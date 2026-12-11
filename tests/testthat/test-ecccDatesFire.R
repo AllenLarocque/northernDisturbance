@@ -344,3 +344,28 @@ test_that("checkFireInputs under separate does not touch the feature schema", {
   old$attr[, yearBasis := NULL]
   expect_no_error(chk(old, treatment = "separate"))
 })
+
+# --- Fix round 3 ---------------------------------------------------------------
+test_that("swapping the shipped fire adapters and kinds is rejected", {
+  swap <- data.frame(sourceKey = c("ecccFireHistory", "ecccFire40"),
+                     adapter = c("adaptECCC:fire", "adaptECCCFireHistory:fire"),
+                     fireKind = c("snapshot", "annual"),
+                     coverageStart = c(2000, NA_real_), coverageEnd = c(2024, NA_real_))
+  expect_error(registry("sources", overrides = swap), "shipped fire source")
+  # An effective table built by hand reaches the builder's checker.
+  s <- srcs()
+  s[sourceKey == "ecccFireHistory", `:=`(adapter = "adaptECCC:fire", fireKind = "snapshot",
+                                         coverageStart = 2000, coverageEnd = 2024)]
+  s[sourceKey == "ecccFire40", `:=`(adapter = "adaptECCCFireHistory:fire", fireKind = "annual")]
+  expect_error(buildInfluence(newFeatures(), framework = "ecccBoreal", variant = "plan",
+                              year = 2024L, sources = s, selectedSources = "ecccFireHistory"),
+               "shipped fire source")
+  # A swapped adapter with the right-looking kind on a new key is stopped too.
+  t <- srcs()
+  t <- rbind(t, data.table::data.table(
+    sourceKey = "other", url = NA_character_, geometry = "polygons", licence = NA_character_,
+    jurisdiction = "NT", adapter = "adaptECCC:fire", coverageStart = NA_real_,
+    coverageEnd = NA_real_, fireKind = "annual", source = NA_character_, evidence = "test"))
+  t[sourceKey == "ecccFire40", adapter := NA_character_]
+  expect_error(validateRegistry("sources", t), "fireKind|shipped")
+})
