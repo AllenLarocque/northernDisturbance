@@ -1,0 +1,185 @@
+# featureEventsToTransitions(): dated events validated whole at init.
+# Small in-memory fixtures in ESRI:102002; no network.
+feCrs <- "ESRI:102002"
+feSq <- function(x0, s = 500) {
+  sprintf("POLYGON ((%s 0, %s 0, %s %s, %s %s, %s 0))", x0, x0 + s, x0 + s, s, x0, s, x0)
+}
+# Features of the given IDs, types, statuses and entry years, 100 km apart.
+feFeats <- function(id, type, status = "active", yearOn = NA_integer_) {
+  n <- length(id)
+  attr <- data.frame(featureID = id, type = type, status = rep(status, length.out = n),
+                     yearOn = rep(as.integer(yearOn), length.out = n),
+                     yearOff = NA_integer_, origin = "observed", source = NA_character_,
+                     yearBasis = NA_character_, stringsAsFactors = FALSE)
+  g <- terra::vect(vapply(seq_len(n), function(i) feSq((i - 1) * 1e5), ""), crs = feCrs)
+  g$featureID <- id
+  addFeatures(newFeatures(), attr, g)
+}
+feEvents <- function(...) {
+  rows <- list(...)
+  out <- data.frame(year = integer(), action = character(), featureID = character(),
+                    expectType = character(), newStatus = character(), newType = character(),
+                    note = character(), source = character(), evidence = character(),
+                    stringsAsFactors = FALSE)
+  for (r in rows) {
+    d <- list(year = NA_integer_, action = "setStatus", featureID = NA_character_,
+              expectType = NA_character_, newStatus = NA_character_, newType = NA_character_,
+              note = NA_character_, source = "test fixture", evidence = NA_character_)
+    d[names(r)] <- r
+    out <- rbind(out, as.data.frame(d, stringsAsFactors = FALSE))
+  }
+  out
+}
+feTypes <- registry("disturbanceTypes")
+feApply <- function(x, tr) {
+  for (i in seq_len(nrow(tr))) {
+    x <- setStatus(x, tr$featureID[i], tr$status[i], tr$year[i], type = tr$type[i],
+                   source = tr$source[i], types = feTypes)
+  }
+  x
+}
+
+test_that("replaceType is one inactive transition carrying the new type", {
+  x <- feFeats("m1", "mineActive", yearOn = 2000L)
+  ev <- feEvents(list(year = 2030L, action = "replaceType", featureID = "m1",
+                      expectType = "mineActive", newType = "mineClosed"))
+  tr <- featureEventsToTransitions(x, ev, feTypes, start = 2020L, end = 2049L)
+  expect_s3_class(tr, "data.table")
+  expect_identical(names(tr), c(names(transitionColumns()), "eventRow"))
+  expect_identical(nrow(tr), 1L)
+  expect_identical(tr$status, "inactive")
+  expect_identical(tr$type, "mineClosed")
+  expect_identical(tr$year, 2030L)
+  expect_identical(tr$source, "test fixture")
+  y <- feApply(x, tr)
+  expect_identical(statusAt(y, 2029L, feTypes)$type, "mineActive")
+  expect_identical(statusAt(y, 2029L, feTypes)$status, "active")
+  s30 <- statusAt(y, 2030L, feTypes)
+  expect_identical(c(s30$type, s30$status), c("mineClosed", "inactive"))
+})
+
+test_that("a prefix expands to every matching feature; proposed until the activation year", {
+  ids <- c(paste0("corridorHistorical2021:MVH:", 1:3), "corridorHistorical2021:ASC:1")
+  x <- feFeats(ids, "allSeasonRoad", status = "proposed")
+  ev <- feEvents(list(year = 2030L, featureID = "corridorHistorical2021:MVH:*",
+                      expectType = "allSeasonRoad", newStatus = "active"))
+  tr <- featureEventsToTransitions(x, ev, feTypes, 2020L, 2049L)
+  expect_identical(sort(tr$featureID), sort(ids[1:3]))
+  expect_true(all(tr$status == "active" & is.na(tr$type) & tr$eventRow == 1L))
+  y <- feApply(x, tr)
+  expect_true(all(statusAt(y, 2029L, feTypes)$status == "proposed"))
+  s <- statusAt(y, 2030L, feTypes)
+  expect_identical(s$status, c("active", "active", "active", "proposed"))
+})
+
+test_that("an expectType that does not match stops at init, naming the row", {
+  x <- feFeats("m1", "mineActive", yearOn = 2000L)
+  ev <- feEvents(list(year = 2045L, featureID = "m1", expectType = "allSeasonRoad",
+                      newStatus = "inactive"))
+  expect_error(featureEventsToTransitions(x, ev, feTypes, 2020L, 2049L),
+               "row 1.*expectType allSeasonRoad.*mineActive")
+})
+
+test_that("expectType replays earlier rows of the same table, in year order", {
+  x <- feFeats("m1", "mineActive", yearOn = 2000L)
+  # Written out of year order on purpose.
+  ok <- feEvents(
+    list(year = 2040L, featureID = "m1", expectType = "mineClosed", newStatus = "removed"),
+    list(year = 2030L, action = "replaceType", featureID = "m1", expectType = "mineActive",
+         newType = "mineClosed"))
+  tr <- featureEventsToTransitions(x, ok, feTypes, 2020L, 2049L)
+  expect_identical(tr$year, c(2040L, 2030L))  # file order is kept
+  expect_identical(tr$eventRow, c(1L, 2L))
+  stale <- ok
+  stale$expectType[1] <- "mineActive"  # the 2030 row already closed it
+  expect_error(featureEventsToTransitions(x, stale, feTypes, 2020L, 2049L),
+               "row 1.*expectType mineActive.*mineClosed")
+})
+
+test_that("unknown IDs and patterns matching nothing stop at init", {
+  x <- feFeats("m1", "mineActive", yearOn = 2000L)
+  bad <- feEvents(list(year = 2045L, featureID = "nope", expectType = "mineActive",
+                       newStatus = "inactive"))
+  expect_error(featureEventsToTransitions(x, bad, feTypes, 2020L, 2049L),
+               "unknown featureID.*nope")
+  pat <- feEvents(list(year = 2045L, featureID = "zz:*", expectType = "mineActive",
+                       newStatus = "inactive"))
+  expect_error(featureEventsToTransitions(x, pat, feTypes, 2020L, 2049L),
+               "matches no feature.*zz:\\*")
+  expect_error(featureEventsToTransitions(x, feEvents(list(
+    year = 2045L, featureID = "*", expectType = "mineActive", newStatus = "inactive")),
+    feTypes, 2020L, 2049L), "prefix")
+})
+
+test_that("one feature matched by two rows in one year stops, exact and prefix included", {
+  x <- feFeats(c("c:1", "c:2"), "allSeasonRoad", status = "proposed")
+  ev <- feEvents(
+    list(year = 2030L, featureID = "c:*", expectType = "allSeasonRoad", newStatus = "active"),
+    list(year = 2030L, featureID = "c:2", expectType = "allSeasonRoad", newStatus = "active"))
+  expect_error(featureEventsToTransitions(x, ev, feTypes, 2020L, 2049L),
+               "rows 1 and 2.*c:2.*2030")
+  # Different features in one year apply in file order.
+  ok <- feEvents(
+    list(year = 2030L, featureID = "c:2", expectType = "allSeasonRoad", newStatus = "active"),
+    list(year = 2030L, featureID = "c:1", expectType = "allSeasonRoad", newStatus = "active"))
+  expect_identical(featureEventsToTransitions(x, ok, feTypes, 2020L, 2049L)$featureID,
+                   c("c:2", "c:1"))
+  # The same feature in different years is fine.
+  two <- feEvents(
+    list(year = 2030L, featureID = "c:1", expectType = "allSeasonRoad", newStatus = "active"),
+    list(year = 2035L, featureID = "c:1", expectType = "allSeasonRoad", newStatus = "inactive"))
+  expect_identical(nrow(featureEventsToTransitions(x, two, feTypes, 2020L, 2049L)), 2L)
+})
+
+test_that("years: after the end stops; before the start is baseline history after entry", {
+  x <- feFeats("m1", "mineActive", yearOn = 2000L)
+  late <- feEvents(list(year = 2050L, featureID = "m1", expectType = "mineActive",
+                        newStatus = "inactive"))
+  expect_error(featureEventsToTransitions(x, late, feTypes, 2020L, 2049L), "2050.*2049")
+  hist <- feEvents(list(year = 2010L, featureID = "m1", expectType = "mineActive",
+                        newStatus = "inactive"))
+  expect_identical(featureEventsToTransitions(x, hist, feTypes, 2020L, 2049L)$year, 2010L)
+  early <- feEvents(list(year = 1990L, featureID = "m1", expectType = "mineActive",
+                         newStatus = "inactive"))
+  expect_error(featureEventsToTransitions(x, early, feTypes, 2020L, 2049L),
+               "row 1.*before the feature's entry")
+})
+
+test_that("the table itself is validated: columns, actions, statuses, types, source", {
+  x <- feFeats("m1", "mineActive", yearOn = 2000L)
+  base <- list(year = 2030L, featureID = "m1", expectType = "mineActive",
+               newStatus = "inactive")
+  run <- function(ev) featureEventsToTransitions(x, ev, feTypes, 2020L, 2049L)
+  expect_error(run(feEvents(base)[, -1]), "columns.*year")
+  expect_error(run(feEvents(modifyList(base, list(action = "delete")))), "action")
+  expect_error(run(feEvents(modifyList(base, list(newStatus = "recovered")))), "recovered")
+  expect_error(run(feEvents(modifyList(base, list(newStatus = NA_character_)))),
+               "newStatus")
+  expect_error(run(feEvents(modifyList(base, list(newType = "mineClosed")))), "newType")
+  expect_error(run(feEvents(modifyList(base, list(expectType = NA_character_)))),
+               "expectType")
+  expect_error(run(feEvents(modifyList(base, list(source = NA_character_)))), "source")
+  expect_error(run(feEvents(modifyList(base, list(year = NA_integer_)))), "year")
+  rt <- list(year = 2030L, action = "replaceType", featureID = "m1",
+             expectType = "mineActive")
+  expect_error(run(feEvents(rt)), "newType")
+  expect_error(run(feEvents(modifyList(rt, list(newType = "notAType")))), "unknown type")
+  expect_error(run(feEvents(modifyList(rt, list(newType = "mineClosed",
+                                                newStatus = "active")))), "newStatus")
+})
+
+test_that("setStatus validation applies: active into an inUse FALSE type needs a type", {
+  x <- feFeats("m1", "mineClosed", yearOn = 2000L)
+  ev <- feEvents(list(year = 2030L, featureID = "m1", expectType = "mineClosed",
+                      newStatus = "active"))
+  expect_error(featureEventsToTransitions(x, ev, feTypes, 2020L, 2049L), "inUse|type")
+})
+
+test_that("no events gives an empty transitions table", {
+  x <- feFeats("m1", "mineActive", yearOn = 2000L)
+  for (ev in list(NULL, feEvents())) {
+    tr <- featureEventsToTransitions(x, ev, feTypes, 2020L, 2049L)
+    expect_identical(nrow(tr), 0L)
+    expect_identical(names(tr), c(names(transitionColumns()), "eventRow"))
+  }
+})

@@ -1,0 +1,201 @@
+#' Dated feature events as transitions
+#'
+#' Turns a table of dated events (closures, type replacements, corridor
+#' activations) into rows for the transitions table of a
+#' `disturbanceFeatures` object, checking the **whole table** first, so a bad
+#' row fails at init and not in its own year. Apply the result with
+#' [setStatus()], grouped by `eventRow` (one call per event, with that row's
+#' `year`, `status`, `type` and `source`); [statusAt()] then replays it.
+#'
+#' `events` has exactly the columns `year`, `action`, `featureID`,
+#' `expectType`, `newStatus`, `newType`, `note`, `source` and `evidence`
+#' (any order). `featureID` is an exact ID or a prefix ending in `*`.
+#' `expectType` is required: the feature's effective type at `year`
+#' ([statusAt()]) must equal it, replaying the events in year order, so the
+#' effect of earlier rows of the same table counts. Actions:
+#' * `setStatus`: `newStatus` (any of [statusLevels()] except `recovered`,
+#'   which is derived); `newType` must be empty (the type is carried forward).
+#'   One transition per matched feature.
+#' * `replaceType`: `newType` (a type of `types`); `newStatus` must be empty
+#'   or `inactive`. One transition with status `inactive` and the new type.
+#'
+#' `source` is required on every row (where the date comes from); `note` and
+#' `evidence` are free text, not used here.
+#'
+#' Stopped, naming the rows: a missing column, empty or invalid values, an
+#' unknown ID, a prefix matching no feature, a year after `end`, a year before
+#' the entry (`yearOn`) of a matched feature, one feature matched by two rows in
+#' one year (exact and prefix included), an `expectType` that does not hold,
+#' and anything [setStatus()] refuses (checked together at the end of each
+#' year, against `types`). Events before `start` are accepted as baseline
+#' history. Rows of one year for different features apply in file order.
+#'
+#' @param x A `disturbanceFeatures` object.
+#' @param events A `data.frame` of events (see above), or `NULL` for none.
+#' @param types The effective disturbanceTypes registry (see [registry()]).
+#' @param start,end The first and last year of the run (single whole years).
+#' @return A `data.table` with the columns of [transitionColumns()] and
+#'   `eventRow` (the row of `events` each transition comes from), one row per
+#'   matched feature, in file order. Zero rows when there are no events.
+#' @export
+featureEventsToTransitions <- function(x, events, types, start, end) {
+  stopifnot(inherits(x, "disturbanceFeatures"))
+  fail <- function(...) stop("featureEvents: ", ..., call. = FALSE)
+  x <- upgradeFeatures(x)
+  start <- checkYear(start, "featureEvents", "start")
+  end <- checkYear(end, "featureEvents", "end")
+  if (end < start) fail("end (", end, ") is before start (", start, ")")
+  if (!is.data.frame(types) || !all(c("type", "inUse", "metricGroup") %in% names(types))) {
+    fail("types must be a disturbanceTypes registry (columns type, inUse, metricGroup)")
+  }
+  transitionNames <- names(transitionColumns())
+  empty <- function() {
+    out <- data.table::data.table(featureID = character(), year = integer(),
+                                  status = character(), type = character(),
+                                  source = character(), eventRow = integer())
+    out
+  }
+  if (is.null(events)) return(empty())
+  if (!is.data.frame(events)) fail("events must be a data.frame or NULL")
+  need <- c("year", "action", "featureID", "expectType", "newStatus", "newType", "note",
+            "source", "evidence")
+  if (!setequal(names(events), need) || anyDuplicated(names(events))) {
+    fail("columns must be exactly ", paste(need, collapse = ", "), "; got ",
+         paste(names(events), collapse = ", "))
+  }
+  n <- nrow(events)
+  if (!n) return(empty())
+  ev <- data.table::as.data.table(events)[, need, with = FALSE]
+  # CSV readers give empty strings or all-NA logical columns for empty fields.
+  for (nm in setdiff(need, "year")) {
+    v <- as.character(ev[[nm]])
+    v[!is.na(v) & !nzchar(trimws(v))] <- NA_character_
+    data.table::set(ev, j = nm, value = v)
+  }
+  rowsOf <- function(bad) paste(if (sum(bad) == 1L) "row" else "rows", idList(which(bad)))
+  yr <- suppressWarnings(as.numeric(ev$year))
+  bad <- is.na(yr) | !is.finite(yr) | yr != round(yr) |
+    yr < publicYearBounds[1] | yr > publicYearBounds[2]
+  if (any(bad)) fail(rowsOf(bad), ": year must be a whole year from ", publicYearBounds[1],
+                     " to ", publicYearBounds[2])
+  ev$year <- as.integer(yr)
+  bad <- is.na(ev$action) | !ev$action %in% c("setStatus", "replaceType")
+  if (any(bad)) fail(rowsOf(bad), ": action must be setStatus or replaceType")
+  bad <- is.na(ev$featureID)
+  if (any(bad)) fail(rowsOf(bad), ": featureID is empty")
+  bad <- is.na(ev$expectType)
+  if (any(bad)) fail(rowsOf(bad), ": expectType is required (the type the feature must ",
+                     "have in that year)")
+  bad <- !ev$expectType %in% types$type
+  if (any(bad)) fail(rowsOf(bad), ": unknown type in expectType ",
+                     idList(ev$expectType[bad]))
+  bad <- is.na(ev$source)
+  if (any(bad)) fail(rowsOf(bad), ": source is required (where the event comes from)")
+  isSet <- ev$action == "setStatus"
+  allowed <- setdiff(statusLevels(), "recovered")
+  bad <- isSet & (is.na(ev$newStatus) | !ev$newStatus %in% allowed)
+  if (any(bad)) {
+    fail(rowsOf(bad), ": setStatus needs newStatus, one of ", paste(allowed, collapse = ", "),
+         " (recovered is derived by statusAt())")
+  }
+  bad <- isSet & !is.na(ev$newType)
+  if (any(bad)) fail(rowsOf(bad), ": setStatus carries the type forward; newType must be ",
+                     "empty (use replaceType to change the type)")
+  bad <- !isSet & is.na(ev$newType)
+  if (any(bad)) fail(rowsOf(bad), ": replaceType needs newType")
+  bad <- !isSet & !is.na(ev$newType) & !ev$newType %in% types$type
+  if (any(bad)) fail(rowsOf(bad), ": unknown type in newType ", idList(ev$newType[bad]))
+  bad <- !isSet & !is.na(ev$newStatus) & ev$newStatus != "inactive"
+  if (any(bad)) fail(rowsOf(bad), ": replaceType makes the feature inactive; newStatus must ",
+                     "be empty or inactive")
+  bad <- ev$year > end
+  if (any(bad)) fail(rowsOf(bad), ": year ", idList(ev$year[bad]),
+                     " is after the end of the run (", end, ")")
+
+  # Expand each row to its features: an exact ID, or a prefix ending in `*`.
+  ids <- x$attr$featureID
+  star <- grepl("*", ev$featureID, fixed = TRUE)
+  bad <- star & !grepl("^[^*]+\\*$", ev$featureID)
+  if (any(bad)) {
+    fail(rowsOf(bad), ": featureID may only be an exact ID or a non-empty prefix ending in ",
+         "one *: ", idList(ev$featureID[bad]))
+  }
+  hits <- lapply(seq_len(n), function(i) {
+    if (star[i]) {
+      p <- sub("\\*$", "", ev$featureID[i])
+      ids[startsWith(ids, p)]
+    } else {
+      intersect(ev$featureID[i], ids)
+    }
+  })
+  none <- lengths(hits) == 0L
+  if (any(none & !star)) {
+    fail(rowsOf(none & !star), ": unknown featureID ", idList(ev$featureID[none & !star]))
+  }
+  if (any(none & star)) {
+    fail(rowsOf(none & star), ": the pattern matches no feature: ",
+         idList(ev$featureID[none & star]))
+  }
+  long <- data.table::data.table(
+    eventRow = rep(seq_len(n), lengths(hits)), featureID = unlist(hits, use.names = FALSE))
+  long$year <- ev$year[long$eventRow]
+  long$status <- ifelse(isSet, ev$newStatus, "inactive")[long$eventRow]
+  long$type <- ifelse(isSet, NA_character_, ev$newType)[long$eventRow]
+  long$source <- ev$source[long$eventRow]
+  long$expectType <- ev$expectType[long$eventRow]
+
+  # One feature, one row, one year.
+  dup <- duplicated(long, by = c("featureID", "year")) |
+    duplicated(long, by = c("featureID", "year"), fromLast = TRUE)
+  if (any(dup)) {
+    d <- long[dup]
+    d <- d[order(d$featureID, d$year, d$eventRow)]
+    first <- d[!duplicated(d, by = c("featureID", "year"))]
+    msg <- vapply(seq_len(nrow(first)), function(i) {
+      r <- d$eventRow[d$featureID == first$featureID[i] & d$year == first$year[i]]
+      paste0("rows ", paste(r, collapse = " and "), " both match ", first$featureID[i],
+             " in ", first$year[i])
+    }, "")
+    fail("one feature matched by two rows in one year: ", paste(utils::head(msg, 5L),
+                                                                 collapse = "; "))
+  }
+
+  # Events before a feature's entry.
+  yearOn <- x$attr$yearOn[match(long$featureID, ids)]
+  bad <- !is.na(yearOn) & long$year < yearOn
+  if (any(bad)) {
+    fail(rowsOf(seq_len(n) %in% long$eventRow[bad]), ": a year before the feature's entry ",
+         "(yearOn) for ", idList(long$featureID[bad]))
+  }
+
+  # Replay in year order (file order within a year): the effective type at the
+  # year, before the year's own event, must be the expected one; then the
+  # year's transitions are added and checked as setStatus() checks them.
+  work <- x
+  long <- long[order(long$year, long$eventRow, seq_len(nrow(long)))]
+  for (Y in sort(unique(long$year))) {
+    cur <- long[long$year == Y]
+    eff <- statusAt(work, Y, types)
+    got <- eff$type[match(cur$featureID, eff$featureID)]
+    mis <- got != cur$expectType
+    if (any(mis)) {
+      m <- cur[mis]
+      fail(paste0("row ", m$eventRow, ": expectType ", m$expectType, " but ", m$featureID,
+                  " is ", got[mis], " in ", Y, collapse = "; "))
+    }
+    new <- cur[, transitionNames, with = FALSE]
+    # A transition identical to one already recorded is a no-op, as in setStatus().
+    done <- new[work$transitions, on = transitionNames, which = TRUE, nomatch = NULL]
+    if (length(done)) new <- new[-unique(done)]
+    if (nrow(new)) {
+      work$transitions <- rbind(work$transitions, new)
+      failRows <- function(...) {
+        fail("events dated ", Y, " (rows ", paste(unique(cur$eventRow), collapse = ", "),
+             "): ", ...)
+      }
+      checkTransitions(work$transitions, work$attr, fail = failRows, types = types)
+    }
+  }
+  out <- long[order(long$eventRow), c(transitionNames, "eventRow"), with = FALSE]
+  out[]
+}
