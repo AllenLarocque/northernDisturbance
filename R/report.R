@@ -102,6 +102,7 @@ unitMetrics <- function(zones, units, framework, variant, year, run,
 
   fw <- frameworkMethod(framework, variant, frameworks)
   if (identical(fw$metric, "percentDisturbed")) {
+    checkMetricGroups(types, zt, fail)
     vals <- percentDisturbed(zones, units, un, zt, types)
     return(data.table::data.table(
       run = as.character(run), scenario = as.character(scenario),

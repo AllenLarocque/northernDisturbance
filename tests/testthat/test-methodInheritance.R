@@ -89,9 +89,68 @@ test_that("uniform method: every counting human feature's effective distance is 
   expect_error(ecccBI(line, rules = rules), "300|uniform")
 })
 
+test_that("the builder's parsed window governs filtering (merged:10)", {
+  fw <- registry("frameworks", overrides = data.frame(
+    framework = "ecccBoreal", variant = "plan", fireTreatment = "merged:10"))
+  x <- mkFeats(c(rect(0, 0, 1000, 1000), rect(5000, 0, 6000, 1000),
+                 rect(0, 5000, 1000, 6000)), "fire", c(2010L, 2011L, 2020L))
+  z <- ecccBI(x, frameworks = fw)
+  # 2020 - 10 + 1 = 2011: 2010 is out, 2011 and 2020 are in.
+  expect_equal(z$area_m2[z$type == "fire"], 2e6, tolerance = 1e-6)
+})
+
+test_that("an unresolved fireTreatment keeps fire; only explicit separate drops it", {
+  fw <- registry("frameworks", overrides = data.frame(
+    framework = "bathurstCLDF", variant = "plan", fireTreatment = NA_character_))
+  expect_true(is.na(frameworkMethod("bathurstCLDF", "plan", fw)$fireTreatment))
+  rules <- registry("zoiRules", overrides = data.frame(
+    type = "fire", framework = "bathurstCLDF", variant = "plan", zoiM = 0,
+    zoiMaxM = NA_real_, priority = 1, countsStatus = "active",
+    source = NA_character_, evidence = "test fixture"))
+  x <- mkFeats(c(rect(0, 0, 1000, 1000), rect(5000, 5000, 6000, 6000)),
+               c("settlement", "fire"), c(2000L, 1900L))
+  z <- buildInfluence(x, rules = rules, framework = "bathurstCLDF", variant = "plan",
+                      frameworks = fw)
+  expect_setequal(z$type, c("settlement", "fire"))
+  # Explicit separate (shipped) drops it.
+  expect_message(z2 <- buildInfluence(x, rules = rules, framework = "bathurstCLDF",
+                                      variant = "plan"), "fire")
+  expect_identical(z2$type, "settlement")
+})
+
+test_that("direct percent reporting checks every zone type's metricGroup", {
+  z <- terra::vect(rect(0, 0, 1e4, 1e4), crs = crs)
+  terra::values(z) <- data.frame(type = "fire", priority = 1, zoiUsedM = 0, area_m2 = 1e8)
+  u <- terra::vect(rect(0, 0, 1e4, 1e4), crs = crs)
+  u$unit <- "U"
+  um <- function(types) unitMetrics(z, u, "ecccBoreal", "plan", 2020L, "t", types = types)
+  ok <- um(registry("disturbanceTypes"))
+  expect_equal(ok$value, c(0, 100, 100))
+  types <- registry("disturbanceTypes")
+  expect_error(um(types[types$type != "fire"]), "fire.*disturbanceTypes")
+  expect_error(um(types[, setdiff(names(types), "metricGroup"), with = FALSE]),
+               "metricGroup")
+  bad <- data.table::copy(types)
+  bad$metricGroup[bad$type == "fire"] <- "wind"
+  expect_error(um(bad), "metricGroup")
+  bad$metricGroup[bad$type == "fire"] <- NA_character_
+  expect_error(um(bad), "metricGroup")
+  # The same checks stop buildInfluence() before it builds.
+  x <- mkFeats(rect(0, 0, 1000, 1000), "fire", 2010L)
+  expect_error(ecccBI(x, types = types[types$type != "fire"]), "fire.*disturbanceTypes")
+  expect_error(ecccBI(x, types = bad), "metricGroup")
+  # Square-kilometre reporting does not need the group column.
+  zk <- z
+  expect_s3_class(unitMetrics(zk, u, "bathurstCLDF", "plan", 2020L, "t",
+                              types = types[, c("type", "class")]), "data.frame")
+})
+
 test_that("fireTreatment is parsed in one bounded place", {
   expect_identical(parseFireTreatment("separate"),
                    list(treatment = "separate", windowYears = NA_integer_))
+  # Unresolved (NA) is not separate: no window, and fire is not dropped.
+  expect_identical(parseFireTreatment(NA_character_),
+                   list(treatment = "unspecified", windowYears = NA_integer_))
   expect_identical(parseFireTreatment("merged:40"),
                    list(treatment = "merged", windowYears = 40L))
   expect_identical(parseFireTreatment("merged:200")$windowYears, 200L)
@@ -175,12 +234,20 @@ test_that("partial overrides: absent columns come from the shipped row, present 
   expect_identical(dt$evidence[dt$type == "seismic"], shipped$evidence[shipped$type == "seismic"])
   expect_identical(nrow(dt), nrow(shipped))
   # A column that is listed overrides on every row, NA included.
-  dt2 <- registry("disturbanceTypes", overrides = data.frame(
+  # Start from a known non-missing recoveryRule on two types.
+  base <- data.table::copy(shipped)
+  base$recoveryRule[base$type %in% c("seismic", "trail")] <- "fixedAge:20"
+  keep <- applyOverrides("disturbanceTypes", base, data.frame(
+    type = "seismic", evidence = "changed"))
+  expect_identical(keep$recoveryRule[keep$type == "seismic"], "fixedAge:20")
+  clear <- applyOverrides("disturbanceTypes", base, data.frame(
     type = "seismic", recoveryRule = NA_character_))
-  expect_true(is.na(dt2$recoveryRule[dt2$type == "seismic"]))
-  both <- registry("disturbanceTypes", overrides = data.frame(
+  expect_true(is.na(clear$recoveryRule[clear$type == "seismic"]))
+  expect_identical(clear$recoveryRule[clear$type == "trail"], "fixedAge:20")
+  both <- applyOverrides("disturbanceTypes", base, data.frame(
     type = c("seismic", "trail"), recoveryRule = c("fixedAge:10", NA)))
   expect_true(is.na(both$recoveryRule[both$type == "trail"]))
+  expect_identical(both$recoveryRule[both$type == "seismic"], "fixedAge:10")
   # Key columns are required; a new key needs every column.
   expect_error(registry("disturbanceTypes", overrides = data.frame(recoveryRule = "fixedAge:10")),
                "key")
@@ -224,6 +291,14 @@ test_that("calibrated needs a verified method, the plan variant and a reference 
   # Unverified, shipped: never calibrated.
   expect_false(assignTier(fcRows(), role = "reference")$calibrated)
   expect_error(assignTier(fcRows(), role = "other"), "role")
+  # Plan only: a verified child variant is still not calibrated.
+  child <- rbind(fw, data.table::data.table(
+    framework = "bathurstCLDF", variant = "wider", parentVariant = "plan",
+    metric = NA_character_, bufferRule = NA_character_, mergeRule = NA_character_,
+    fireTreatment = NA_character_, specialFun = NA_character_, methodVerified = TRUE,
+    source = NA_character_, evidence = "test"))
+  out <- assignTier(rbind(fcRows(), fcRows("wider")), frameworks = child, role = "reference")
+  expect_identical(out$calibrated, c(TRUE, FALSE))
   expect_identical(registry("frameworks")$methodVerified,
                    rep(FALSE, nrow(registry("frameworks"))))
 })

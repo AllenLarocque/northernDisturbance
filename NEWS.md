@@ -96,8 +96,10 @@
   `disturbanceTypes` stops `buildInfluence()`.
 * `parseFireTreatment()` is the one parser of `fireTreatment` (`separate` or
   `merged:<1 to 200>`), used by `validateRegistry()` and `buildInfluence()`.
-  Under `separate`, fire features are dropped before rule matching, with a
-  message.
+  Under an explicit `separate`, fire features are dropped before rule
+  matching, with a message; an unresolved (`NA`) treatment keeps fire with no
+  window. `unitMetrics()` percent reporting and `buildInfluence()` share one
+  check that every type has a declared `metricGroup`.
 * `uniform:<M>` is checked per feature: the effective distance (rule or
   override) of every human feature must be M and of every fire feature 0.
 * Registry overrides may be partial rows (key columns required; absent columns

@@ -441,6 +441,28 @@ variantChain <- function(framework, variant, frameworks = registry("frameworks")
   chain
 }
 
+# Stops (via fail) unless types is a disturbanceTypes table with a declared,
+# supported metricGroup for every type in `needed`. Shared by buildInfluence()
+# and the percent branch of unitMetrics().
+checkMetricGroups <- function(types, needed, fail) {
+  if (!is.data.frame(types) || !all(c("type", "metricGroup") %in% names(types))) {
+    fail("types must be a disturbanceTypes registry with columns type and metricGroup")
+  }
+  needed <- unique(as.character(needed))
+  absent <- setdiff(needed, types$type)
+  if (length(absent)) {
+    fail("counting types not in disturbanceTypes: ", idList(absent),
+         "; add them to the disturbanceTypes registry")
+  }
+  g <- types$metricGroup[match(needed, types$type)]
+  bad <- is.na(g) | !g %in% metricGroupLevels()
+  if (any(bad)) {
+    fail("disturbanceTypes metricGroup must be one of ",
+         paste(metricGroupLevels(), collapse = ", "), " for types: ", idList(needed[bad]))
+  }
+  invisible(TRUE)
+}
+
 # The groups a disturbance type can count in, for percent metrics, the fire
 # window and precedence. Later: thaw, insect.
 metricGroupLevels <- function() c("human", "fire")
@@ -454,9 +476,12 @@ maxFireWindowYears <- 200L
 #' by [validateRegistry()] and [buildInfluence()].
 #'
 #' @param fireTreatment A single string: `separate` or `merged:<N>`, N a whole
-#'   number of years from 1 to 200. `NA` is read as `separate`.
-#' @return A list: `treatment` (`"separate"` or `"merged"`) and `windowYears`
-#'   (`NA_integer_` for `separate`, else N).
+#'   number of years from 1 to 200, or `NA` (not stated by the variant or any
+#'   ancestor).
+#' @return A list: `treatment` (`"separate"`, `"merged"`, or `"unspecified"`
+#'   for `NA`) and `windowYears` (`NA_integer_` unless `merged`, then N).
+#'   Only an explicit `separate` removes fire in [buildInfluence()];
+#'   `unspecified` applies no window and keeps fire.
 #' @export
 parseFireTreatment <- function(fireTreatment) {
   bad <- function() {
@@ -465,7 +490,10 @@ parseFireTreatment <- function(fireTreatment) {
          call. = FALSE)
   }
   if (length(fireTreatment) != 1L) bad()
-  if (is.na(fireTreatment) || identical(fireTreatment, "separate")) {
+  if (is.na(fireTreatment)) {
+    return(list(treatment = "unspecified", windowYears = NA_integer_))
+  }
+  if (identical(fireTreatment, "separate")) {
     return(list(treatment = "separate", windowYears = NA_integer_))
   }
   if (!is.character(fireTreatment) || !grepl("^merged:[1-9][0-9]{0,2}$", fireTreatment)) bad()

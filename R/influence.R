@@ -76,8 +76,10 @@ featuresAtYear <- function(x, year) {
 #'   `year - N + 1 ... year` count (N years inclusive: with N 40 and `year`
 #'   2019, 1980 is in and 1979 is out). A fire feature with no `yearOn` stops
 #'   the call, since it cannot be placed in the window. `year` is then
-#'   required. `separate` (or `NA`, see [parseFireTreatment()]) drops fire
-#'   features before the rules are matched, with a message.
+#'   required. An explicit (or inherited) `separate` drops fire features
+#'   before the rules are matched, with a message. A treatment left `NA` by the
+#'   variant and all its ancestors applies no window and keeps fire (see
+#'   [parseFireTreatment()]).
 #' * `bufferRule` `uniform:<M>`: lines and points are buffered from their
 #'   centreline by the zone width alone, with no footprint width, so `widthM`
 #'   and `defaultWidthM` are not needed. The effective zone width (rule or
@@ -141,11 +143,13 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
   if (!all(c("type", "metricGroup", "defaultWidthM") %in% names(types))) {
     fail("types needs columns type, metricGroup and defaultWidthM (a disturbanceTypes registry)")
   }
+  if (!is.data.frame(types)) fail("types must be a disturbanceTypes registry")
   r <- sampleZoi(resolveZoiRules(framework, variant, rules, frameworks), seed)
   a <- x$attr
   groupOf <- function(type) types$metricGroup[match(type, types$type)]
 
-  # separate: fire is not part of this variant's method; drop it first.
+  # Explicit separate: fire is not part of this variant's method; drop it first.
+  # An unresolved (NA) treatment applies no window and keeps fire.
   if (identical(ft$treatment, "separate")) {
     isFire <- groupOf(a$type) %in% "fire"
     if (any(isFire)) {
@@ -169,15 +173,7 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
   cs <- strsplit(r$countsStatus[ri], "|", fixed = TRUE)
   counts <- vapply(seq_len(nrow(a)), function(i) a$status[i] %in% cs[[i]], logical(1))
   a <- a[counts]
-  unknownType <- setdiff(a$type, types$type)
-  if (length(unknownType)) {
-    fail("counting types not in disturbanceTypes: ", idList(unknownType),
-         "; add them to the disturbanceTypes registry")
-  }
-  noGroup <- unique(a$type[is.na(groupOf(a$type))])
-  if (length(noGroup)) {
-    fail("disturbanceTypes rows with no metricGroup for types: ", idList(noGroup))
-  }
+  checkMetricGroups(types, a$type, fail)
   window <- ft$windowYears
   if (!is.na(window)) {
     if (is.null(year) || length(year) != 1L || !is.numeric(year) || is.na(year) ||
