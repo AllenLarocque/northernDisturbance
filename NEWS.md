@@ -132,3 +132,11 @@
   upgrades the feature schema; the snapshot `sourceType` stays trimmed.
 * Task 21 fix round 3: a source's (key, adapter, fireKind) must be an allowed
   combination; swapping the shipped fire adapters and kinds is rejected.
+* Task 20: which features a framework counts is data. `sources` gains
+  `inventory` and `coverageGroup`; `frameworks` gains `countsInventories` and
+  `countsOrigins` (inherited by `frameworkMethod()`). `checkInventories()`
+  keeps counted inventories and origins, stops on an observed feature from an
+  unknown source and on two inventories of one coverage group (for example the
+  CLDF footprint and the ILC), and lets inventories of different groups
+  combine. `buildInfluence(sources = )` runs it first, and `checkFireInputs()`
+  now refuses two fire inventories only within one coverage group.

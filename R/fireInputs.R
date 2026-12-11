@@ -19,7 +19,9 @@
 #'   `[coverageStart, coverageEnd]`, unless `allowProvisionalFire` is `TRUE`
 #'   (set it only on the project lead's approval; the result says so, for the
 #'   manifest and labels);
-#' * more than one selected fire source stops the call.
+#' * selected fire sources from two inventories of one coverage group (see
+#'   [checkInventories()]) stop the call; fire sources of different groups are
+#'   each checked.
 #' A selected fire source without the coverage it needs also stops the call.
 #'
 #' @param x A `disturbanceFeatures` object, before any subsetting.
@@ -69,9 +71,12 @@ checkFireInputs <- function(x, year = NULL, fireYear = NA, sources = registry("s
   kind <- sources$fireKind[match(selectedSources, sources$sourceKey)]
   fireSources <- selectedSources[!is.na(kind)]
   kind <- kind[!is.na(kind)]
-  if (length(fireSources) > 1L) {
-    fail("more than one fire inventory is selected: ", idList(fireSources),
-         "; they describe the same fire, so choose one")
+  # Fire inventories of one coverage group describe the same fire (see
+  # checkInventories()); inventories of different groups may be combined.
+  clash <- coverageConflicts(fireSources, sources)
+  if (length(clash)) {
+    fail("more than one fire inventory is selected for the same ground: ",
+         paste(clash, collapse = "; "), "; they describe the same fire, so choose one")
   }
   # Fire features must come from the selected fire source.
   grp <- types$metricGroup[match(x$attr$type, types$type)]

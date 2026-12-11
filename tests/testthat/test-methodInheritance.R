@@ -14,7 +14,8 @@ mkFeats <- function(wkt, type, yearOn = NA_integer_, widthM = NA_real_) {
   addFeatures(newFeatures(),
               data.frame(featureID = id, type = type, status = "active",
                          yearOn = as.integer(yearOn), widthM = widthM,
-                         source = ifelse(type == "fire", "ecccFireHistory", NA_character_)), g)
+                         origin = "observed",
+                         source = ifelse(type == "fire", "ecccFireHistory", "ecccHumanPolys")), g)
 }
 ovr <- function(featureID, zoiM, framework = "ecccBoreal", variant = "plan") {
   data.frame(featureID = featureID, framework = framework, variant = variant,
@@ -31,7 +32,8 @@ fwChild <- function(...) {
     framework = "ecccBoreal", variant = "test", parentVariant = "plan",
     metric = NA_character_, bufferRule = NA_character_, mergeRule = NA_character_,
     fireTreatment = NA_character_, specialFun = NA_character_,
-    methodVerified = FALSE, source = NA_character_, evidence = "test", ...,
+    methodVerified = FALSE, countsInventories = NA_character_,
+    countsOrigins = NA_character_, source = NA_character_, evidence = "test", ...,
     stringsAsFactors = FALSE))
 }
 
@@ -49,7 +51,8 @@ test_that("frameworkMethod inherits the method along the chain; its own flags st
     framework = "ecccBoreal", variant = "test", parentVariant = "plan",
     metric = NA_character_, bufferRule = "uniform:1000", mergeRule = NA_character_,
     fireTreatment = NA_character_, specialFun = NA_character_,
-    methodVerified = FALSE, source = NA_character_, evidence = "test"))
+    methodVerified = FALSE, countsInventories = NA_character_,
+    countsOrigins = NA_character_, source = NA_character_, evidence = "test"))
   expect_identical(frameworkMethod("ecccBoreal", "test", fw2)$bufferRule, "uniform:1000")
   # The parent's methodVerified is not inherited.
   fw3 <- data.table::copy(registry("frameworks"))
@@ -298,6 +301,7 @@ test_that("calibrated needs a verified method, the plan variant and a reference 
     framework = "bathurstCLDF", variant = "wider", parentVariant = "plan",
     metric = NA_character_, bufferRule = NA_character_, mergeRule = NA_character_,
     fireTreatment = NA_character_, specialFun = NA_character_, methodVerified = TRUE,
+    countsInventories = NA_character_, countsOrigins = NA_character_,
     source = NA_character_, evidence = "test"))
   out <- assignTier(rbind(fcRows(), fcRows("wider")), frameworks = child, role = "reference")
   expect_identical(out$calibrated, c(TRUE, FALSE))

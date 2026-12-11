@@ -123,7 +123,11 @@ featuresAtYear <- function(x, year) {
 #' @param sources The effective sources registry. [checkFireInputs()] runs
 #'   first, before any status or year subsetting, and stops on fire the
 #'   selected sources do not cover. Required under `merged:<N>` when `x` has
-#'   fire or `selectedSources` is given; otherwise `NULL` is fine.
+#'   fire or `selectedSources` is given; otherwise `NULL` is fine. When given,
+#'   [checkInventories()] runs before it: only the inventories and origins the
+#'   framework counts are used, and an observed feature from an unknown source,
+#'   or two alternative inventories, stop the call. With `NULL` there is no
+#'   inventory check and every feature is used.
 #' @param selectedSources The source keys the run selected (see
 #'   [checkFireInputs()]); `NULL` takes the sources of the features in `x`.
 #' @param allowProvisionalFire Passed to [checkFireInputs()]; set it only on
@@ -173,6 +177,10 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
          "it says what the selected fire sources cover")
   }
   if (!is.null(sources)) {
+    # Counted inventories and origins first: features a framework does not
+    # count must not feed the fire checks, and alternatives are refused.
+    x <- checkInventories(x, framework, variant, frameworks = frameworks,
+                          sources = sources)
     checkFireInputs(x, year = year, fireYear = fireYear, sources = sources,
                     selectedSources = selectedSources, types = types,
                     fireTreatment = fw$fireTreatment,

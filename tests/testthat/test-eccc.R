@@ -95,12 +95,14 @@ eccc <- function(fireYearOn = 2019L, line = TRUE) {
     g <- terra::vect("LINESTRING (4000 5000, 5000 5000)", crs = crs)
     g$featureID <- "h1"
     x <- addFeatures(x, data.frame(featureID = "h1", type = "allSeasonRoad",
-                                   status = "active", widthM = 0, yearOn = 2000L), g)
+                                   status = "active", widthM = 0, yearOn = 2000L,
+                                   origin = "observed", source = "ecccHumanLines"), g)
   }
   g <- terra::vect(rect(5000, 4000, 7000, 6000), crs = crs)
   g$featureID <- "f1"
   addFeatures(x, data.frame(featureID = "f1", type = "fire", status = "active",
-                            yearOn = fireYearOn, source = "ecccFireHistory"), g)
+                            yearOn = fireYearOn, origin = "observed",
+                            source = "ecccFireHistory"), g)
 }
 zonesFor <- function(x, year = 2019L) {
   buildInfluence(x, framework = "ecccBoreal", variant = "plan", year = year,

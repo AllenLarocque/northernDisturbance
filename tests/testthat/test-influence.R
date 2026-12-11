@@ -273,6 +273,7 @@ childFrameworks <- function() {
     metric = "areaUnionKm2",
     bufferRule = "byType", mergeRule = "unionPrecedence",
     fireTreatment = "separate", specialFun = NA_character_, methodVerified = NA,
+    countsInventories = NA_character_, countsOrigins = NA_character_,
     source = NA_character_, evidence = "test"))
 }
 

@@ -4,8 +4,9 @@ chainFrameworks <- function(parents = c(plan = NA, b = "plan", c = "b")) {
     framework = "fw", variant = names(parents), parentVariant = unname(parents),
     metric = "areaUnionKm2",
     bufferRule = "byType", mergeRule = "unionPrecedence", fireTreatment = "separate",
-    specialFun = NA_character_, methodVerified = TRUE, source = NA_character_,
-    evidence = "test fixture"
+    specialFun = NA_character_, methodVerified = TRUE,
+    countsInventories = NA_character_, countsOrigins = NA_character_,
+    source = NA_character_, evidence = "test fixture"
   )
 }
 chainRules <- function() {
@@ -245,7 +246,7 @@ test_that("quoted empty CSV fields become NA, so variantChain still works", {
   on.exit(unlink(f))
   writeLines(c(
     paste(names(registryColumns("frameworks")), collapse = ","),
-    'fw,plan,"",areaUnionKm2,byType,unionPrecedence,separate,"",TRUE,"","test fixture"'
+    'fw,plan,"",areaUnionKm2,byType,unionPrecedence,separate,"",TRUE,"","","","test fixture"'
   ), f)
   dt <- readRegistryFile("frameworks", f)
   expect_true(is.na(dt$parentVariant))

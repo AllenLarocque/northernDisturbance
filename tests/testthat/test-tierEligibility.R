@@ -19,6 +19,7 @@ fwOv <- function() {
     framework = "gnwtTest", variant = "plan", parentVariant = NA_character_,
     metric = "percentDisturbed", bufferRule = "uniform:500", mergeRule = "unionFire",
     fireTreatment = "merged:40", specialFun = NA_character_, methodVerified = TRUE,
+    countsInventories = NA_character_, countsOrigins = NA_character_,
     source = NA_character_, evidence = "test fixture")
 }
 ladder <- function(unit, metric = "humanDisturbedPct", framework = "gnwtTest") {

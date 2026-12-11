@@ -56,9 +56,15 @@ registryColumns <- function(name) {
     # vintage (the year the layer was made), set at source level, never
     # inferred from records. fireKind: `snapshot` or `annual` for a fire
     # inventory, NA for every other source (see checkFireInputs()).
+    # inventory: the inventory the source belongs to (several sources, such as
+    # a lines and an areas layer, can make one inventory); NA is the source
+    # key. coverageGroup: inventories of one group are alternatives over the
+    # same ground, never counted together; NA is the inventory (see
+    # sourceInventories() and checkInventories()).
     sources = c(sourceKey = chr, url = chr, geometry = chr, licence = chr,
                 jurisdiction = chr, adapter = chr, coverageStart = num,
-                coverageEnd = num, fireKind = chr),
+                coverageEnd = num, fireKind = chr, inventory = chr,
+                coverageGroup = chr),
     # defersToCodeClass: for a label that can sit on a coded feature (a bridge),
     # the disturbanceTypes class(es), "|"-separated, whose code type wins over
     # the label's type (see adaptILC()).
@@ -73,7 +79,11 @@ registryColumns <- function(name) {
                  zoiMaxM = num, priority = num, countsStatus = chr),
     frameworks = c(framework = chr, variant = chr, parentVariant = chr,
                    metric = chr, bufferRule = chr, mergeRule = chr, fireTreatment = chr,
-                   specialFun = chr, methodVerified = "logical"),
+                   specialFun = chr, methodVerified = "logical",
+                   # "|"-separated inventories and feature origins the framework
+                   # counts, inherited along the variant chain (see
+                   # checkInventories()).
+                   countsInventories = chr, countsOrigins = chr),
     # A tier holds lower <= value < upper, or value <= upper when
     # upperInclusive is TRUE; the next tier's lower is then exclusive (see
     # assignTier()).
@@ -333,6 +343,22 @@ validateRegistry <- function(name, dt, unitSets = NULL) {
       fail("fireKind does not match the adapter (adaptECCC:fire is snapshot, ",
            "adaptECCCFireHistory:fire is annual): ", idList(key[badAd]))
     }
+    # inventory and coverageGroup: single names; an inventory sits in one group.
+    for (col in c("inventory", "coverageGroup")) {
+      bad <- !is.na(dt[[col]]) & (dt[[col]] == "" | grepl("|", dt[[col]], fixed = TRUE))
+      if (any(bad)) {
+        fail(col, " must be one name without '|' (or empty for the default): ",
+             idList(key[bad]))
+      }
+    }
+    si <- sourceInventories(dt)
+    grpOf <- tapply(si$coverageGroup, si$inventory, function(g) sort(unique(g)))
+    bad <- names(grpOf)[lengths(grpOf) > 1L]
+    if (length(bad)) {
+      fail("an inventory must sit in one coverageGroup: ",
+           idList(vapply(bad, function(i) paste0(i, " in ", paste(grpOf[[i]], collapse = " and ")),
+                         "")))
+    }
     # Coverage of a fire source is a range of real years.
     b <- yearBounds()
     for (col in c("coverageStart", "coverageEnd")) {
@@ -418,6 +444,20 @@ validateRegistry <- function(name, dt, unitSets = NULL) {
     if (any(bad)) {
       fail("mergeRule must be unionPrecedence or unionFire: ",
            idList(paste0(key[bad], " = ", mr[bad])))
+    }
+    for (col in c("countsInventories", "countsOrigins")) {
+      v <- dt[[col]]
+      bad <- !is.na(v) & (v == "" | grepl("^\\||\\|\\||\\|$", v))
+      if (any(bad)) {
+        fail(col, " must be |-separated names with none empty: ",
+             idList(paste0(key[bad], " = ", v[bad])))
+      }
+    }
+    org <- unique(unlist(strsplit(dt$countsOrigins[!is.na(dt$countsOrigins)], "|", fixed = TRUE)))
+    bad <- setdiff(org, originLevels())
+    if (length(bad)) {
+      fail("countsOrigins must be from ", paste(originLevels(), collapse = ", "), ": ",
+           idList(bad))
     }
     ft <- dt$fireTreatment
     bad <- !is.na(ft) & !vapply(ft, function(v) {
@@ -559,7 +599,8 @@ parseFireTreatment <- function(fireTreatment) {
 #' The method of a framework variant
 #'
 #' Reads the method fields of a variant, inherited along [variantChain()]:
-#' `metric`, `bufferRule`, `mergeRule`, `fireTreatment` and `specialFun` come
+#' `metric`, `bufferRule`, `mergeRule`, `fireTreatment`, `specialFun`,
+#' `countsInventories` and `countsOrigins` come
 #' from the most specific variant of the chain where they are not `NA`. A
 #' child variant therefore lists only the fields it changes. `methodVerified`
 #' is the variant's own, never inherited (an `NA` gives `FALSE`), and
@@ -568,7 +609,7 @@ parseFireTreatment <- function(fireTreatment) {
 #' @param framework A framework name.
 #' @param variant A variant of `framework`.
 #' @param frameworks A frameworks registry (see [registry()]).
-#' @return A one-row `data.table` with `framework`, `variant`, the five
+#' @return A one-row `data.table` with `framework`, `variant`, the seven
 #'   inherited fields, `methodVerified` and `zoiScale`. Stops on an unknown
 #'   framework or variant.
 #' @export
@@ -582,11 +623,15 @@ frameworkMethod <- function(framework, variant, frameworks = registry("framework
     v <- v[!is.na(v)]
     if (length(v)) v[1L] else NA_character_
   }
+  # A registry from before these columns existed has no column: NA.
+  firstOrNA <- function(col) if (col %in% names(fw)) first(col) else NA_character_
   data.table::data.table(
     framework = framework, variant = variant,
     metric = first("metric"), bufferRule = first("bufferRule"),
     mergeRule = first("mergeRule"), fireTreatment = first("fireTreatment"),
     specialFun = first("specialFun"),
+    countsInventories = firstOrNA("countsInventories"),
+    countsOrigins = firstOrNA("countsOrigins"),
     methodVerified = isTRUE(fw$methodVerified[1L]),
     zoiScale = 1)
 }
