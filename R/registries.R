@@ -96,9 +96,12 @@ checkRegistryName <- function(name, caller) {
 #' @param overrides Optional `data.frame` with the registry's columns (any
 #'   order). All-`NA` logical columns and integer columns are converted to
 #'   the registry's class.
+#' @param unitSets For `frameworkUnits` and `studyAreas`: the effective
+#'   unitSets registry their references are checked against (see
+#'   [validateRegistry()]); `NULL` for the shipped one.
 #' @return A `data.table`.
 #' @export
-registry <- function(name, overrides = NULL) {
+registry <- function(name, overrides = NULL, unitSets = NULL) {
   checkRegistryName(name, "registry")
   path <- system.file("registries", paste0(name, ".csv"),
                       package = "northernDisturbance")
@@ -107,9 +110,9 @@ registry <- function(name, overrides = NULL) {
   }
   dt <- readRegistryFile(name, path)
   if (!is.null(overrides)) {
-    dt <- applyOverrides(name, dt, overrides)
+    dt <- applyOverrides(name, dt, overrides, unitSets = unitSets)
   }
-  validateRegistry(name, dt)
+  validateRegistry(name, dt, unitSets = unitSets)
   dt
 }
 
@@ -148,7 +151,7 @@ asColumnClass <- function(col, cl) {
 }
 
 # Replaces rows of dt that share a key with a row of ov; appends the rest.
-applyOverrides <- function(name, dt, ov) {
+applyOverrides <- function(name, dt, ov, unitSets = NULL) {
   stopifnot(is.data.frame(ov))
   cols <- registryColumns(name)
   ov <- data.table::as.data.table(ov)
@@ -160,7 +163,7 @@ applyOverrides <- function(name, dt, ov) {
   for (nm in names(cols)) {
     data.table::set(ov, j = nm, value = asColumnClass(ov[[nm]], cols[[nm]]))
   }
-  validateRegistry(name, ov)
+  validateRegistry(name, ov, unitSets = unitSets)
   keys <- registryKeys()[[name]]
   rbind(dt[!ov, on = keys], ov)
 }
@@ -174,6 +177,9 @@ keyString <- function(dt, keys) {
 #'
 #' @param name A registry name, one of `names(registryKeys())`.
 #' @param dt A `data.frame` holding the registry.
+#' @param unitSets A unitSets registry that `frameworkUnits` and `studyAreas`
+#'   references are checked against; `NULL` for the shipped one. Pass the
+#'   effective table when an override defines a new unit set.
 #' @return `dt`, invisibly. Stops on columns that differ from
 #'   [registryColumns()] (names, order or class), a missing (`NA` or empty)
 #'   key value, a duplicate key, a row with neither `source` nor `evidence`
@@ -191,7 +197,7 @@ keyString <- function(dt, keys) {
 #'   (N a whole number of years, 1 or more), and, for
 #'   `disturbanceTypes`, a `recoveryRule` that [parseRecoveryRule()] rejects.
 #' @export
-validateRegistry <- function(name, dt) {
+validateRegistry <- function(name, dt, unitSets = NULL) {
   checkRegistryName(name, "validateRegistry")
   stopifnot(is.data.frame(dt))
   fail <- function(...) stop("validateRegistry: ", name, ": ", ..., call. = FALSE)
@@ -253,7 +259,7 @@ validateRegistry <- function(name, dt) {
     }
   }
   if (name == "unitSets") {
-    bad <- is.na(dt$unitsSource) | is.na(dt$unitField) == is.na(dt$unitConst)
+    bad <- isMissing(dt$unitsSource) | isMissing(dt$unitField) == isMissing(dt$unitConst)
     if (any(bad)) {
       fail("each unit set needs a unitsSource and exactly one of unitField and ",
            "unitConst: ", idList(key[bad]))
@@ -262,6 +268,11 @@ validateRegistry <- function(name, dt) {
   if (name == "frameworkUnits") {
     bad <- is.na(dt$tiered)
     if (any(bad)) fail("tiered must be TRUE or FALSE: ", idList(key[bad]))
+    known <- if (is.null(unitSets)) registry("unitSets")$unitSet else unitSets$unitSet
+    bad <- !dt$unitSet %in% known
+    if (any(bad)) {
+      fail("undefined unit set (not in unitSets): ", idList(unique(dt$unitSet[bad])))
+    }
     bad <- !is.na(dt$unitFilter) & (!dt$tiered | dt$unitFilter == "" |
       grepl("^\\||\\|\\||\\|$", dt$unitFilter))
     if (any(bad)) {
@@ -270,10 +281,16 @@ validateRegistry <- function(name, dt) {
     }
   }
   if (name == "studyAreas") {
-    bad <- is.na(dt$extentSource) | is.na(dt$unitSets) | dt$unitSets == "" |
+    bad <- isMissing(dt$extentSource) | isMissing(dt$unitSets) |
       grepl("^\\||\\|\\||\\|$", dt$unitSets)
     if (any(bad)) {
       fail("extentSource and a |-separated unitSets are needed: ", idList(key[bad]))
+    }
+    refs <- strsplit(dt$unitSets, "|", fixed = TRUE)
+    known <- if (is.null(unitSets)) registry("unitSets")$unitSet else unitSets$unitSet
+    undefined <- setdiff(unlist(refs), known)
+    if (length(undefined)) {
+      fail("undefined unit set (not in unitSets): ", idList(undefined))
     }
   }
   if (name == "thresholds") {

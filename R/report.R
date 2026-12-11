@@ -199,13 +199,16 @@ unitMetrics <- function(zones, units, framework, variant, year, run,
 #' @param frameworkUnits A frameworkUnits registry.
 #' @param units `NULL`, or the reporting units (see above).
 #' @param role Reserved for role-aware calibration; not used yet.
+#' @param unitSets A unitSets registry; the `unitSet` values of `units` must be
+#'   defined in it.
 #' @return A copy of `dt` as a `data.table` with `tier` and `calibrated`
 #'   filled.
 #' @export
 assignTier <- function(dt, thresholds = registry("thresholds"),
                        frameworks = registry("frameworks"),
                        frameworkUnits = registry("frameworkUnits"),
-                       units = NULL, role = NULL) {
+                       units = NULL, role = NULL,
+                       unitSets = registry("unitSets")) {
   fail <- function(...) stop("assignTier: ", ..., call. = FALSE)
   stopifnot(is.data.frame(dt))
   if (!identical(names(dt), metricsColumns)) {
@@ -213,12 +216,20 @@ assignTier <- function(dt, thresholds = registry("thresholds"),
   }
   validateRegistry("thresholds", thresholds)
   validateRegistry("frameworks", frameworks)
-  validateRegistry("frameworkUnits", frameworkUnits)
+  validateRegistry("frameworkUnits", frameworkUnits, unitSets = unitSets)
   if (!is.null(units)) {
     if (inherits(units, "SpatVector")) units <- terra::values(units)
     units <- data.table::as.data.table(units)
     if (!all(c("unitSet", "unit", "framework") %in% names(units))) {
       fail("units needs columns unitSet, unit and framework")
+    }
+    blank <- is.na(units$unitSet) | units$unitSet == ""
+    if (any(blank)) {
+      fail("units has a missing unitSet (units ", idList(units$unit[blank]), ")")
+    }
+    undefined <- setdiff(units$unitSet, unitSets$unitSet)
+    if (length(undefined)) {
+      fail("units names an undefined unit set (not in unitSets): ", idList(undefined))
     }
     dup <- duplicated(units[, c("framework", "unit")])
     if (any(dup)) {
@@ -244,8 +255,10 @@ assignTier <- function(dt, thresholds = registry("thresholds"),
   eligible <- logical(nrow(out))
   if (length(cand)) {
     if (!is.null(units)) {
-      um <- match(paste(out$framework[cand], out$unit[cand]),
-                  paste(units$framework, units$unit))
+      # Joined on the two columns, never on a pasted key.
+      um <- units[data.table::data.table(framework = out$framework[cand],
+                                         unit = out$unit[cand]),
+                  on = c("framework", "unit"), which = TRUE, mult = "first"]
       if (anyNA(um)) {
         fail("plan total rows with a framework / unit not in units: ",
              idList(unique(paste(out$framework[cand], out$unit[cand],
@@ -387,7 +400,8 @@ cldfReferenceMetrics <- function(total117, raa114, unitField = "RAA",
 
   # GNWT's tier, mapped onto the registry's tier names.
   validateRegistry("thresholds", thresholds)
-  allowed <- unique(thresholds$tier[thresholds$framework == framework])
+  allowed <- unique(thresholds$tier[thresholds$framework == framework &
+                                      thresholds$metric == "totalDisturbanceKm2"])
   if (!length(allowed)) fail("no thresholds for framework ", framework)
   # Non-breaking spaces (U+00A0) count as spaces; [[:space:]] misses them.
   norm <- function(x) {

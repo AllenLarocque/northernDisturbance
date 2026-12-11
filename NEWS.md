@@ -74,3 +74,7 @@
   marks its framework, unit set and metric `tiered` (new arguments
   `frameworkUnits`, `units`, `role`, all defaulted); a tiered row without a
   ladder is an error, an untiered row stays `NA` whatever ladders exist.
+  `registry()` and `validateRegistry()` check `frameworkUnits` and `studyAreas`
+  unit-set references against the effective unitSets (argument `unitSets`);
+  `assignTier()` rejects reporting units with a missing or undefined set, and
+  `cldfReferenceMetrics()` accepts only `totalDisturbanceKm2` tier labels.
