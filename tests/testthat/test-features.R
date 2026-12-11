@@ -30,7 +30,7 @@ test_that("schema helpers return the agreed vocabularies", {
   expect_identical(names(cols), c(
     "featureID", "type", "sourceType", "status", "yearOn", "yearOff",
     "season", "widthM", "areaHa", "recovery", "origin", "originModule",
-    "source", "sourceID", "sourceDate", "jurisdiction"
+    "source", "sourceID", "sourceDate", "yearBasis", "jurisdiction"
   ))
   expect_identical(unname(cols[c("featureID", "yearOn", "yearOff", "widthM",
                                  "areaHa", "recovery")]),

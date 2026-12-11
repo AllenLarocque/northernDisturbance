@@ -12,6 +12,11 @@ geomSets <- c(lines = "lines", polygons = "polygons", points = "points")
 #' The columns of the attribute table of a `disturbanceFeatures` object, in
 #' order, with the R class of each.
 #'
+#' `yearBasis` says what `yearOn` is: `onset` (the source's primary date
+#' field), `detection` (its fallback field, such as `HDYR`), `vintage` (the
+#' vintage of a snapshot layer) or `NA` (simulated and scenario features, and
+#' adapters that do not record it).
+#'
 #' @return A named character vector: column name to R class.
 #' @export
 featureColumns <- function() {
@@ -21,7 +26,7 @@ featureColumns <- function() {
     season = "character", widthM = "numeric", areaHa = "numeric",
     recovery = "numeric", origin = "character", originModule = "character",
     source = "character", sourceID = "character", sourceDate = "character",
-    jurisdiction = "character"
+    yearBasis = "character", jurisdiction = "character"
   )
 }
 

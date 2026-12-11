@@ -109,3 +109,14 @@
 * `assignTier(unitSets = NULL)` is the same as the default; the one effective
   unitSets table is validated before it checks `frameworkUnits` and `units`,
   as `validateRegistry()` does for `frameworkUnits` and `studyAreas`.
+* ECCC dates and fire (Task 21): `adaptECCC()` reads dates strictly (a blank
+  `Year_added` falls back to `HDYR` per feature and only there; a nonblank
+  value that is not a whole year from 1900 to the current year stops the call,
+  naming IDs and values). New feature column `yearBasis` (`onset`, `detection`,
+  `vintage`, `NA`). Layer 103 gives `fireSnapshot` features dated at the
+  source vintage (`sources$coverageEnd`) with the raw period in `sourceDate`;
+  layer 109 is `adaptECCCFireHistory()`. The sources registry gains
+  `coverageStart`, `coverageEnd` and `fireKind` (empty until read from the
+  live layers). `checkFireInputs()` (called first by `buildInfluence()`, which
+  gains `fireYear`, `sources`, `selectedSources` and `allowProvisionalFire`)
+  stops on fire the selected sources do not cover.

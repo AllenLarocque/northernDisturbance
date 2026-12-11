@@ -191,7 +191,7 @@ test_that("metricGroup drives the fire window, precedence and percent grouping",
   types <- thawTypes()
   expect_identical(types$metricGroup[types$type == "thawSlump"], "human")
   expect_identical(types$metricGroup[types$type == "fire"], "fire")
-  expect_true(all(types$metricGroup[types$type != "fire"] == "human"))
+  expect_true(all(types$metricGroup[!types$type %in% c("fire", "fireSnapshot")] == "human"))
   z <- ecccBI(thawFx(), rules = thawRules(), types = types)
   # The window: the 1950 slump counts, the 1950 fire does not, the 2010 fire does.
   expect_setequal(z$type, c("thawSlump", "fire"))

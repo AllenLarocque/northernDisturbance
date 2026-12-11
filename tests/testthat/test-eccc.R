@@ -54,16 +54,21 @@ test_that("adaptECCC: human features get active status, Class types and years", 
   expect_identical(names(out$overrides), names(northernDisturbance:::emptyOverrides()))
 })
 
-test_that("adaptECCC: fire year comes from FIRE_YR_PD (first year) or YEAR", {
-  a <- adaptECCC(fire = fireFx(), maps = ecccMaps())$features$attr
-  expect_true(all(a$type == "fire" & a$status == "active"))
-  expect_identical(a$yearOn[order(a$featureID)], c(1985L, 2001L))
+test_that("adaptECCC: layer 103 is a fireSnapshot at the vintage; layer 109 is annual fire", {
+  s <- data.table::copy(registry("sources"))
+  s[sourceKey == "ecccFire40", `:=`(coverageStart = 1985, coverageEnd = 2024)]
+  a <- adaptECCC(fire = fireFx(), maps = ecccMaps(), sources = s)$features$attr
+  expect_true(all(a$type == "fireSnapshot" & a$status == "active"))
+  expect_identical(a$yearOn, c(2024L, 2024L))
+  expect_identical(a$sourceDate[order(a$featureID)], c("1985-1989", "2001"))
   expect_true(all(a$source == "ecccFire40"))
-  h <- adaptECCC(fire = fireFx("YEAR", c(1970, 2015)), maps = ecccMaps())$features$attr
+  h <- adaptECCCFireHistory(fireFx("YEAR", c(1970, 2015)), s)$features$attr
   expect_identical(h$yearOn[order(h$featureID)], c(1970L, 2015L))
-  expect_true(all(h$source == "ecccFireHistory"))
-  expect_error(adaptECCC(fire = fireFx("OTHER", c("1", "2")), maps = ecccMaps()),
-               "fire year field")
+  expect_true(all(h$source == "ecccFireHistory" & h$type == "fire"))
+  expect_error(adaptECCC(fire = fireFx("OTHER", c("1", "2")), fireYearField = "OTHER",
+                         maps = ecccMaps(), sources = s), "fire year field")
+  expect_error(adaptECCC(fire = fireFx("YEAR", c(1970, 2015)), fireYearField = "YEAR",
+                         maps = ecccMaps(), sources = s), "adaptECCCFireHistory")
 })
 
 test_that("adaptECCC stops on unmapped labels, missing fields and no input", {
@@ -213,7 +218,7 @@ test_that("shipped registries: ECCC rows and the thresholds metric column", {
   expect_identical(registry("disturbanceTypes")[type == "fire"]$class, "natural")
   r <- resolveZoiRules("ecccBoreal", "plan")
   expect_identical(r$zoiM[r$type == "fire"], 0)
-  expect_true(all(r$zoiM[r$type != "fire"] == 500))
+  expect_true(all(r$zoiM[!r$type %in% c("fire", "fireSnapshot")] == 500))
   expect_true(nrow(registry("typeMaps")[sourceFamily == "eccc"]) == 0L)
 })
 

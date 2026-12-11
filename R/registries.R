@@ -49,8 +49,14 @@ registryColumns <- function(name) {
     frameworkUnits = c(framework = chr, unitSet = chr, metric = chr,
                        tiered = "logical", unitFilter = chr),
     herds = c(herd = chr, ecotype = chr, rangeSource = chr, frameworks = chr),
+    # coverageStart, coverageEnd: the years the source covers (whole years;
+    # NA until read from the live layer). For a snapshot, coverageEnd is its
+    # vintage (the year the layer was made), set at source level, never
+    # inferred from records. fireKind: `snapshot` or `annual` for a fire
+    # inventory, NA for every other source (see checkFireInputs()).
     sources = c(sourceKey = chr, url = chr, geometry = chr, licence = chr,
-                jurisdiction = chr, adapter = chr),
+                jurisdiction = chr, adapter = chr, coverageStart = num,
+                coverageEnd = num, fireKind = chr),
     # defersToCodeClass: for a label that can sit on a coded feature (a bridge),
     # the disturbanceTypes class(es), "|"-separated, whose code type wins over
     # the label's type (see adaptILC()).
@@ -288,6 +294,20 @@ validateRegistry <- function(name, dt, unitSets = NULL) {
     if (any(dup)) {
       fail("duplicate adapter (two sources would be passed as one argument): ",
            idList(paste0(key[dup], " = ", dt$adapter[dup])))
+    }
+    for (col in c("coverageStart", "coverageEnd")) {
+      bad <- !is.na(dt[[col]]) & (!is.finite(dt[[col]]) | dt[[col]] != round(dt[[col]]))
+      if (any(bad)) {
+        fail("coverage years must be whole numbers (", col, "): ", idList(key[bad]))
+      }
+    }
+    bad <- !is.na(dt$coverageStart) & !is.na(dt$coverageEnd) &
+      dt$coverageStart > dt$coverageEnd
+    if (any(bad)) fail("coverageStart is after coverageEnd: ", idList(key[bad]))
+    bad <- !is.na(dt$fireKind) & !dt$fireKind %in% c("snapshot", "annual")
+    if (any(bad)) {
+      fail("fireKind must be snapshot, annual or empty: ",
+           idList(paste0(key[bad], " = ", dt$fireKind[bad])))
     }
   }
   if (name == "typeMaps" && any(!is.na(dt$defersToCodeClass))) {
