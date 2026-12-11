@@ -390,7 +390,15 @@ test_that("only the contract-year class and geometry pairs may be simulated, wha
                                          registry("disturbanceTypes")), "oilGas/seismicLines")
   # the right class with another geometry is no better
   m2 <- data.table::copy(gnMaps()); m2[type %in% c("mineActive", "mineClosed", "mineralExploration", "quarry"), geometry := "lines"]
-  expect_error(disturbanceListToFeatures(lay, 2029L, gnSim, m2, registry("disturbanceTypes")), "mining/mining")
+  lineMine <- list(mining = list(mining = gnLayer("line", flag = TRUE, class = "mining")))   # matches the invalid map
+  expect_error(disturbanceListToFeatures(lineMine, 2029L, gnSim, m2, registry("disturbanceTypes")),
+               "outside this contract year")
+  expect_error(disturbanceListToFeatures(lay, 2029L, gnSim, m2, registry("disturbanceTypes")),
+               "outside this contract year")
+  # and the reverse: roads mapped to polygons
+  m4 <- data.table::copy(gnMaps()); m4[dataClass == "roads", geometry := "polygons"]
+  expect_error(disturbanceListToFeatures(list(roads = list(roads = gnLayer("poly", flag = TRUE))), 2029L, gnSim, m4,
+                                         registry("disturbanceTypes")), "outside this contract year")
   # an extra simulatable type on an allowed pair is still fine
   m3 <- data.table::copy(gnMaps()); m3[type == "highway", simulatable := TRUE]
   expect_s3_class(disturbanceListToFeatures(lay, 2029L, c("mining/mining" = "mineActive", "roads/roads" = "highway"), m3,

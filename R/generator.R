@@ -226,8 +226,9 @@ disturbanceListToFeatures <- function(layers, year, simTypes, maps, types,
     fail("maps has type(s) not in the disturbanceTypes registry: ", idList(unknown))
   }
   cls <- mapClassKey(maps)
-  offContract <- maps$simulatable &
-    !(cls %in% names(contractSimClasses) & maps$geometry %in% contractSimClasses[cls])
+  # each row against the geometry of its own class
+  expected <- unname(contractSimClasses[cls])
+  offContract <- maps$simulatable & (is.na(expected) | maps$geometry != expected)
   if (any(offContract)) {
     fail("maps marks simulatable a class and geometry outside this contract year (",
          paste0(names(contractSimClasses), " ", contractSimClasses, collapse = ", "), "): ",
@@ -306,7 +307,7 @@ disturbanceListToFeatures <- function(layers, year, simTypes, maps, types,
         fail(key, ": the generator made ", sum(flag), " new rows in a class that is not in ",
              "simTypes (", paste(names(simTypes), collapse = ", "), ")")
       }
-      geom <- maps$geometry[match(key, cls)]
+      geom <- contractSimClasses[[key]]
       if (terra::geomtype(lay) != geom) {
         fail(key, ": new rows are ", terra::geomtype(lay), " but the class takes ", geom,
              " (geometry mismatch)")
