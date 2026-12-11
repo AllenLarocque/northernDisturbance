@@ -309,3 +309,38 @@ test_that("a feature object from before yearBasis is upgraded at the entry point
 test_that("a zero-row human layer adapts to empty features", {
   expect_equal(nrow(adaptECCC(polys = polysDates("2015", "")[0, ], maps = maps())$features$attr), 0)
 })
+
+# --- Fix round 2 ---------------------------------------------------------------
+test_that("an override cannot clear a shipped fire source out of the coverage check", {
+  for (key in c("ecccFireHistory", "ecccFire40")) {
+    expect_error(
+      registry("sources", overrides = data.frame(sourceKey = key, adapter = NA_character_,
+                                                 fireKind = NA_character_)),
+      "fireKind")
+  }
+  # The through-builder case: the cleared registry never reaches the checker.
+  expect_error(
+    buildInfluence(newFeatures(), framework = "ecccBoreal", variant = "plan", year = 2024L,
+                   sources = registry("sources", overrides = data.frame(
+                     sourceKey = "ecccFireHistory", adapter = NA_character_,
+                     fireKind = NA_character_)),
+                   selectedSources = "ecccFireHistory"), "fireKind")
+  # A cleared kind on a hand-built table is also stopped by the checker.
+  s <- srcs()
+  s[sourceKey == "ecccFireHistory", `:=`(adapter = NA_character_, fireKind = NA_character_)]
+  expect_error(chk(newFeatures(), sources = s), "fireKind")
+})
+
+test_that("the snapshot sourceType stays trimmed while sourceDate is raw", {
+  a <- adaptECCC(fire = fireLayer("FIRE_YR_PD", " 1985-1989 "), sources = srcs())$features$attr
+  expect_identical(a$sourceType, "1985-1989")
+  expect_identical(a$sourceDate, " 1985-1989 ")
+})
+
+test_that("checkFireInputs under separate does not touch the feature schema", {
+  x <- fireFeatures()
+  old <- x
+  old$attr <- data.table::copy(x$attr)
+  old$attr[, yearBasis := NULL]
+  expect_no_error(chk(old, treatment = "separate"))
+})

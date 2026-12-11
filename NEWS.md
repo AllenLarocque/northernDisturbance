@@ -127,3 +127,6 @@
   vintages must be whole years from 1900 to the current year; feature objects
   from before `yearBasis` are upgraded at the entry points; `sourceDate` keeps
   the raw period.
+* Task 21 fix round 2: the shipped fire sources keep their `fireKind` whatever
+  an override does to their adapter field; `checkFireInputs()` no longer
+  upgrades the feature schema; the snapshot `sourceType` stays trimmed.

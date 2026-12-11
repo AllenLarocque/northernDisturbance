@@ -313,7 +313,7 @@ adaptSnapshot <- function(d, v, key, vintage, idField, caller, features) {
            b[2], ", not: ", idList(paste0(id[bad], " = ", raw[bad])), call. = FALSE)
     }
     attr <- data.table::data.table(
-      featureID = id, type = "fireSnapshot", sourceType = rawField, status = "active",
+      featureID = id, type = "fireSnapshot", sourceType = raw, status = "active",
       yearOn = rep(as.integer(vintage), length(id)), origin = "observed",
       source = key, sourceID = as.character(d[[idField]]), sourceDate = rawField,
       yearBasis = "vintage", jurisdiction = "NT")

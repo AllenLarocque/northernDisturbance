@@ -12,7 +12,11 @@
 #' row has exactly one geometry and every geometry has an attribute row; and,
 #' if `types` is given, `type` is one of them.
 #'
-#' @param x A `disturbanceFeatures` object.
+#' @param x A `disturbanceFeatures` object in the current schema. This check is
+#'   strict: an object made before `yearBasis` existed fails it. The package's
+#'   own functions upgrade such objects when they process them (`NA` basis);
+#'   to validate one first, pass it through [queryFeatures()] or [addFeatures()]
+#'   with no change.
 #' @param types Optional allowed values of `type`: a character vector, or a
 #'   `data.frame` with a `type` column (such as a disturbance-type registry).
 #' @return `x`, invisibly.

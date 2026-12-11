@@ -23,7 +23,9 @@ registryKeys <- function() {
 
 #' Registry columns
 #'
-#' The columns of a registry, in order, with the R class of each. Every
+#' The columns of a registry, in order, with the R class of each. Year-valued
+#' columns (the `sources` coverage years) are stored as `numeric` and checked
+#' to be whole years. Every
 #' registry ends with `source` and `evidence`; a row whose `source` is empty
 #' is an assumption.
 #'
@@ -311,10 +313,13 @@ validateRegistry <- function(name, dt, unitSets = NULL) {
     }
     # A fire source's kind is fixed by its adapter's contract.
     want <- fireAdapterKinds[dt$adapter]
+    byKey <- fireKeyKinds[dt$sourceKey]
+    want <- ifelse(is.na(want), byKey, want)
     bad <- !is.na(want) & (is.na(dt$fireKind) | dt$fireKind != want)
     if (any(bad)) {
       fail("fireKind must be ", paste0(unique(want[bad]), collapse = "/"),
-           " for sources adapted by ", idList(unique(dt$adapter[bad])), ": ",
+           " for the shipped fire sources and for sources adapted by ",
+           idList(names(fireAdapterKinds)), ": ",
            idList(paste0(key[bad], " = ", ifelse(is.na(dt$fireKind[bad]), "NA", dt$fireKind[bad]))))
     }
     # Coverage of a fire source is a range of real years.
@@ -668,3 +673,7 @@ checkRegistryOverrides <- function(ov, caller = "module") {
 # The fireKind each fire adapter requires of its source (see adaptECCC() and
 # adaptECCCFireHistory()).
 fireAdapterKinds <- c("adaptECCC:fire" = "snapshot", "adaptECCCFireHistory:fire" = "annual")
+
+# The fireKind of each shipped fire source key, whatever its adapter field says
+# (an override cannot clear it to drop the source out of the coverage check).
+fireKeyKinds <- c(ecccFire40 = "snapshot", ecccFireHistory = "annual")
