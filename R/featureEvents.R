@@ -197,9 +197,7 @@ featureEventsToTransitions <- function(x, events, types, start, end) {
   long <- long[order(long$year, long$eventRow, seq_len(nrow(long)))]
   for (Y in sort(unique(long$year))) {
     cur <- long[long$year == Y]
-    key <- do.call(paste, c(cur[, transitionNames, with = FALSE], sep = "\r"))
-    have <- do.call(paste, c(work$transitions[, transitionNames, with = FALSE], sep = "\r"))
-    isDone <- key %in% have
+    isDone <- inTransitions(cur[, transitionNames, with = FALSE], work$transitions)
     chk <- cur[!isDone]
     if (nrow(chk)) {
       eff <- statusAt(work, Y, typesNoRecovery)
@@ -251,8 +249,18 @@ applyFeatureEvents <- function(x, events, types, start, end) {
   x <- upgradeFeatures(x)
   nm <- names(transitionColumns())
   new <- tr[, nm, with = FALSE]
-  done <- new[x$transitions, on = nm, which = TRUE, nomatch = NULL]
-  if (length(done)) new <- new[-unique(done)]
+  new <- new[!inTransitions(new, x$transitions)]
   if (nrow(new)) x$transitions <- rbind(x$transitions, new)
   x
+}
+
+# TRUE for each row of `new` that equals a row of `have` in featureID, year,
+# status, type and source, column by column; a missing value matches only a
+# missing value (never the text "NA"). One matcher for staging and application.
+inTransitions <- function(new, have) {
+  nm <- names(transitionColumns())
+  if (!nrow(new)) return(logical(0))
+  if (!nrow(have)) return(rep(FALSE, nrow(new)))
+  !is.na(have[, nm, with = FALSE][new[, nm, with = FALSE], on = nm, which = TRUE,
+                                  mult = "first", nomatch = NA])
 }

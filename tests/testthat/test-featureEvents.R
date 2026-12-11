@@ -316,3 +316,20 @@ test_that("every year of the run is evaluated for the touched features", {
   y <- applyFeatureEvents(s, rm, tx, 9970L, 9999L)
   expect_identical(statusAt(y, 9990L, tx)$status, "removed")
 })
+
+test_that("a missing type and the literal type name NA are different transitions", {
+  base <- registry("disturbanceTypes")
+  row <- base[base$type == "mineClosed", ]
+  row$type <- "NA"
+  tNA <- rbind(base, row)
+  x <- feFeats("m1", "mineActive", yearOn = 2000L)
+  x <- setStatus(x, "m1", "inactive", 2030L, source = "test fixture", types = tNA)
+  rep <- function(expect) feEvents(list(year = 2030L, action = "replaceType",
+                                        featureID = "m1", expectType = expect, newType = "NA"))
+  # Right precondition: not a retry, so it reaches the same-year conflict check.
+  expect_error(applyFeatureEvents(x, rep("mineActive"), tNA, 2020L, 2049L),
+               "two different transitions of one feature in one year")
+  # Wrong precondition: not a retry, so the precondition stops it first.
+  expect_error(applyFeatureEvents(x, rep("mineClosed"), tNA, 2020L, 2049L),
+               "expectType mineClosed but m1 is mineActive")
+})
