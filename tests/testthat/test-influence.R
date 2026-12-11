@@ -272,7 +272,7 @@ childFrameworks <- function() {
     framework = "bathurstCLDF", variant = "planChild", parentVariant = "plan",
     metric = "areaUnionKm2",
     bufferRule = "byType", mergeRule = "unionPrecedence",
-    fireTreatment = "separate", specialFun = NA_character_, calibrated = NA,
+    fireTreatment = "separate", specialFun = NA_character_, methodVerified = NA,
     source = NA_character_, evidence = "test"))
 }
 

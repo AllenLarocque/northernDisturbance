@@ -173,7 +173,13 @@ planRowsEccc <- function(value, metric = "totalDisturbedPct", unit = "NT1") {
 test_that("assignTier: 35 percent is Meets, 35.01 is Below; other metrics are not tiered", {
   out <- assignTier(planRowsEccc(c(0, 35, 35.01, 100)))
   expect_identical(out$tier, c("Meets", "Meets", "Below", "Below"))
-  expect_true(all(out$calibrated))
+  # Shipped methodVerified is FALSE, and a forecast is never calibrated.
+  expect_false(any(out$calibrated))
+  fw <- data.table::copy(registry("frameworks"))
+  fw$methodVerified[fw$framework == "ecccBoreal"] <- TRUE
+  expect_true(all(assignTier(planRowsEccc(c(0, 35)), frameworks = fw,
+                             role = "reference")$calibrated))
+  expect_false(any(assignTier(planRowsEccc(c(0, 35)), frameworks = fw)$calibrated))
   out <- assignTier(planRowsEccc(c(10, 10), metric = c("humanDisturbedPct",
                                                        "fireDisturbedPct")))
   expect_true(all(is.na(out$tier)))
@@ -258,7 +264,7 @@ test_that("uniform:M must equal the rules' zone width; rule formats are checked"
   rules$zoiM[rules$framework == "ecccBoreal" & rules$type == "allSeasonRoad"] <- 400
   expect_error(buildInfluence(eccc(), rules = rules, framework = "ecccBoreal",
                               variant = "plan", year = 2019L),
-               "uniform:500.*allSeasonRoad.*not 500")
+               "uniform:500.*must be 500.*allSeasonRoad.*400 m")
   fw <- registry("frameworks")
   for (v in c("uniform:", "uniform:0", "uniform:-5", "uniform:abc", "other")) {
     b <- data.table::copy(fw)

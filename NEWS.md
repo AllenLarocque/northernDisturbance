@@ -78,3 +78,34 @@
   unit-set references against the effective unitSets (argument `unitSets`);
   `assignTier()` rejects reporting units with a missing or undefined set, and
   `cldfReferenceMetrics()` accepts only `totalDisturbanceKm2` tier labels.
+
+## Method inheritance and metric groups
+
+* `frameworkMethod()` (replaces the internal `frameworkRow()`) reads a
+  variant's method with `metric`, `bufferRule`, `mergeRule`, `fireTreatment`
+  and `specialFun` inherited along the variant chain; `methodVerified` is the
+  variant's own and `zoiScale` is 1 until Task 16 adds the column.
+* `frameworks$calibrated` is renamed `methodVerified`; the shipped
+  `bathurstCLDF` and `ecccBoreal` plan rows are `FALSE` until the method is
+  checked against the primary document. `assignTier(role = )` (default
+  `"forecast"`) sets the output `calibrated` to `methodVerified` and variant
+  `plan` and role `reference`; nothing is calibrated by default.
+* `disturbanceTypes` gains `metricGroup` (`human` or `fire`). The fire window,
+  `unionFire` precedence, percent metrics and the uniform check group by it
+  instead of `class == "natural"`. A counting type absent from
+  `disturbanceTypes` stops `buildInfluence()`.
+* `parseFireTreatment()` is the one parser of `fireTreatment` (`separate` or
+  `merged:<1 to 200>`), used by `validateRegistry()` and `buildInfluence()`.
+  Under an explicit `separate`, fire features are dropped before rule
+  matching, with a message; an unresolved (`NA`) treatment keeps fire with no
+  window. `unitMetrics()` percent reporting and `buildInfluence()` share one
+  check that every type has a declared `metricGroup`.
+* `uniform:<M>` is checked per feature: the effective distance (rule or
+  override) of every human feature must be M and of every fire feature 0.
+* Registry overrides may be partial rows (key columns required; absent columns
+  come from the shipped row; present columns are taken as given, `NA`
+  included; a new key needs every column).
+* `streamSeed()` and `withStream()` for named random-number streams.
+* `assignTier(unitSets = NULL)` is the same as the default; the one effective
+  unitSets table is validated before it checks `frameworkUnits` and `units`,
+  as `validateRegistry()` does for `frameworkUnits` and `studyAreas`.

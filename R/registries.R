@@ -56,14 +56,16 @@ registryColumns <- function(name) {
     # the label's type (see adaptILC()).
     typeMaps = c(sourceFamily = chr, sourceType = chr, type = chr,
                  defersToCodeClass = chr),
-    disturbanceTypes = c(type = chr, class = chr, defaultWidthM = num,
+    # metricGroup: how the type counts in percent metrics and the fire window,
+    # `human` or `fire` (see metricGroupLevels()); independent of `class`.
+    disturbanceTypes = c(type = chr, class = chr, metricGroup = chr, defaultWidthM = num,
                          recoveryRule = chr, vegSeverity = num,
                          vegSeverityBasis = chr, vegPrescription = chr),
     zoiRules = c(type = chr, framework = chr, variant = chr, zoiM = num,
                  zoiMaxM = num, priority = num, countsStatus = chr),
     frameworks = c(framework = chr, variant = chr, parentVariant = chr,
                    metric = chr, bufferRule = chr, mergeRule = chr, fireTreatment = chr,
-                   specialFun = chr, calibrated = "logical"),
+                   specialFun = chr, methodVerified = "logical"),
     # A tier holds lower <= value < upper, or value <= upper when
     # upperInclusive is TRUE; the next tier's lower is then exclusive (see
     # assignTier()).
@@ -92,10 +94,17 @@ checkRegistryName <- function(name, caller) {
 #' row of `overrides` replaces the row with the same key, or is appended.
 #' The result is checked with [validateRegistry()].
 #'
+#' Overrides may be partial rows. The key columns are required. A column
+#' absent from the override table is taken from the shipped row; a column
+#' present is taken as given for every row of that table, `NA` included (so
+#' an override table that lists `recoveryRule` with `NA` clears it on all its
+#' rows). A row whose key is not in the shipped registry is a new row and the
+#' table must carry every column.
+#'
 #' @param name A registry name, one of `names(registryKeys())`.
-#' @param overrides Optional `data.frame` with the registry's columns (any
-#'   order). All-`NA` logical columns and integer columns are converted to
-#'   the registry's class.
+#' @param overrides Optional `data.frame` with the key columns and any of the
+#'   registry's other columns (any order). All-`NA` logical columns and
+#'   integer columns are converted to the registry's class.
 #' @param unitSets For `frameworkUnits` and `studyAreas`: the effective
 #'   unitSets registry their references are checked against (see
 #'   [validateRegistry()]); `NULL` for the shipped one.
@@ -151,21 +160,60 @@ asColumnClass <- function(col, cl) {
 }
 
 # Replaces rows of dt that share a key with a row of ov; appends the rest.
+# ov may be partial: key columns are required; a column absent from ov is
+# taken from the row of dt with the same key; a column present is taken as
+# given on every row of ov, NA included. A key not in dt is a new row and ov
+# must then carry every column.
 applyOverrides <- function(name, dt, ov, unitSets = NULL) {
   stopifnot(is.data.frame(ov))
+  fail <- function(...) stop("registry: ", name, " overrides: ", ..., call. = FALSE)
   cols <- registryColumns(name)
-  ov <- data.table::as.data.table(ov)
-  if (!setequal(names(ov), names(cols)) || anyDuplicated(names(ov))) {
-    stop("registry: ", name, " overrides columns must be: ",
-         paste(names(cols), collapse = ", "), call. = FALSE)
+  keys <- registryKeys()[[name]]
+  ov <- data.table::copy(data.table::as.data.table(ov))
+  if (anyDuplicated(names(ov))) fail("duplicate column names")
+  unknown <- setdiff(names(ov), names(cols))
+  if (length(unknown)) {
+    fail("unknown columns ", idList(unknown), "; the columns are: ",
+         paste(names(cols), collapse = ", "))
   }
-  data.table::setcolorder(ov, names(cols))
-  for (nm in names(cols)) {
+  noKey <- setdiff(keys, names(ov))
+  if (length(noKey)) {
+    fail("key columns are required: missing ", idList(noKey))
+  }
+  for (nm in names(ov)) {
     data.table::set(ov, j = nm, value = asColumnClass(ov[[nm]], cols[[nm]]))
   }
+  for (k in keys) {
+    bad <- which(is.na(ov[[k]]) | ov[[k]] == "")
+    if (length(bad)) fail("key column ", k, " has missing values (rows ", idList(bad), ")")
+  }
+  dupKey <- duplicated(ov[, keys, with = FALSE])
+  if (any(dupKey)) {
+    fail("duplicate key (", paste(keys, collapse = " / "), "): ",
+         idList(keyString(ov, keys)[dupKey]))
+  }
+  m <- dt[ov[, keys, with = FALSE], on = keys, which = TRUE, mult = "first"]
+  absent <- setdiff(names(cols), names(ov))
+  fresh <- is.na(m)
+  if (length(absent) && any(fresh)) {
+    fail("a new row (", idList(keyString(ov, keys)[fresh]), ") needs every column; ",
+         "columns missing from the override table: ", idList(absent))
+  }
+  for (nm in absent) {
+    data.table::set(ov, j = nm, value = asColumnClass(dt[[nm]][m], cols[[nm]]))
+  }
+  data.table::setcolorder(ov, names(cols))
   validateRegistry(name, ov, unitSets = unitSets)
-  keys <- registryKeys()[[name]]
   rbind(dt[!ov, on = keys], ov)
+}
+
+# The unitSets registry to check references against: the shipped one for NULL;
+# a supplied table is validated (columns, keys, definitions) before use.
+effectiveUnitSets <- function(unitSets) {
+  if (is.null(unitSets)) return(registry("unitSets"))
+  stopifnot(is.data.frame(unitSets))
+  validateRegistry("unitSets", unitSets)
+  unitSets
 }
 
 # One string per row: the key columns joined by " / ". For messages only.
@@ -194,8 +242,9 @@ keyString <- function(dt, keys) {
 #'   an untiered row, and, for `thresholds`, a missing `upperInclusive`, `tierOrder` or `metric`, and, for
 #'   `frameworks`, a `bufferRule` that is not `byType` or `uniform:<M>`, a `mergeRule` that is
 #'   not `unionPrecedence` or `unionFire`, a `fireTreatment` that is not `separate` or `merged:<N>`
-#'   (N a whole number of years, 1 or more), and, for
-#'   `disturbanceTypes`, a `recoveryRule` that [parseRecoveryRule()] rejects.
+#'   (N a whole number of years, 1 to 200), and, for
+#'   `disturbanceTypes`, a `recoveryRule` that [parseRecoveryRule()] rejects or a
+#'   `metricGroup` that is missing or not `human` or `fire`.
 #' @export
 validateRegistry <- function(name, dt, unitSets = NULL) {
   checkRegistryName(name, "validateRegistry")
@@ -268,7 +317,7 @@ validateRegistry <- function(name, dt, unitSets = NULL) {
   if (name == "frameworkUnits") {
     bad <- is.na(dt$tiered)
     if (any(bad)) fail("tiered must be TRUE or FALSE: ", idList(key[bad]))
-    known <- if (is.null(unitSets)) registry("unitSets")$unitSet else unitSets$unitSet
+    known <- effectiveUnitSets(unitSets)$unitSet
     bad <- !dt$unitSet %in% known
     if (any(bad)) {
       fail("undefined unit set (not in unitSets): ", idList(unique(dt$unitSet[bad])))
@@ -287,7 +336,7 @@ validateRegistry <- function(name, dt, unitSets = NULL) {
       fail("extentSource and a |-separated unitSets are needed: ", idList(key[bad]))
     }
     refs <- strsplit(dt$unitSets, "|", fixed = TRUE)
-    known <- if (is.null(unitSets)) registry("unitSets")$unitSet else unitSets$unitSet
+    known <- effectiveUnitSets(unitSets)$unitSet
     undefined <- setdiff(unlist(refs), known)
     if (length(undefined)) {
       fail("undefined unit set (not in unitSets): ", idList(undefined))
@@ -317,10 +366,19 @@ validateRegistry <- function(name, dt, unitSets = NULL) {
            idList(paste0(key[bad], " = ", mr[bad])))
     }
     ft <- dt$fireTreatment
-    bad <- !is.na(ft) & ft != "separate" & !grepl("^merged:[1-9][0-9]*$", ft)
+    bad <- !is.na(ft) & !vapply(ft, function(v) {
+      !inherits(try(parseFireTreatment(v), silent = TRUE), "try-error")
+    }, logical(1))
     if (any(bad)) {
-      fail("fireTreatment must be separate or merged:<N> (N whole years): ",
-           idList(paste0(key[bad], " = ", ft[bad])))
+      fail("fireTreatment must be separate or merged:<N> (N whole years, ",
+           "1 to ", maxFireWindowYears, "): ", idList(paste0(key[bad], " = ", ft[bad])))
+    }
+  }
+  if (name == "disturbanceTypes") {
+    bad <- is.na(dt$metricGroup) | !dt$metricGroup %in% metricGroupLevels()
+    if (any(bad)) {
+      fail("metricGroup must be one of ", paste(metricGroupLevels(), collapse = ", "),
+           ": ", idList(key[bad]))
     }
   }
   if (name == "zoiRules") {
@@ -381,6 +439,102 @@ variantChain <- function(framework, variant, frameworks = registry("frameworks")
     chain <- c(chain, parent)
   }
   chain
+}
+
+# Stops (via fail) unless types is a disturbanceTypes table with a declared,
+# supported metricGroup for every type in `needed`. Shared by buildInfluence()
+# and the percent branch of unitMetrics().
+checkMetricGroups <- function(types, needed, fail) {
+  if (!is.data.frame(types) || !all(c("type", "metricGroup") %in% names(types))) {
+    fail("types must be a disturbanceTypes registry with columns type and metricGroup")
+  }
+  needed <- unique(as.character(needed))
+  absent <- setdiff(needed, types$type)
+  if (length(absent)) {
+    fail("counting types not in disturbanceTypes: ", idList(absent),
+         "; add them to the disturbanceTypes registry")
+  }
+  g <- types$metricGroup[match(needed, types$type)]
+  bad <- is.na(g) | !g %in% metricGroupLevels()
+  if (any(bad)) {
+    fail("disturbanceTypes metricGroup must be one of ",
+         paste(metricGroupLevels(), collapse = ", "), " for types: ", idList(needed[bad]))
+  }
+  invisible(TRUE)
+}
+
+# The groups a disturbance type can count in, for percent metrics, the fire
+# window and precedence. Later: thaw, insect.
+metricGroupLevels <- function() c("human", "fire")
+
+# Longest fire window, in years, that merged:<N> accepts.
+maxFireWindowYears <- 200L
+
+#' Parse a fireTreatment
+#'
+#' The one parser of the `fireTreatment` field of the frameworks registry, used
+#' by [validateRegistry()] and [buildInfluence()].
+#'
+#' @param fireTreatment A single string: `separate` or `merged:<N>`, N a whole
+#'   number of years from 1 to 200, or `NA` (not stated by the variant or any
+#'   ancestor).
+#' @return A list: `treatment` (`"separate"`, `"merged"`, or `"unspecified"`
+#'   for `NA`) and `windowYears` (`NA_integer_` unless `merged`, then N).
+#'   Only an explicit `separate` removes fire in [buildInfluence()];
+#'   `unspecified` applies no window and keeps fire.
+#' @export
+parseFireTreatment <- function(fireTreatment) {
+  bad <- function() {
+    stop("fireTreatment must be separate or merged:<N> (N whole years, 1 to ",
+         maxFireWindowYears, "), not ", paste(format(fireTreatment), collapse = ", "),
+         call. = FALSE)
+  }
+  if (length(fireTreatment) != 1L) bad()
+  if (is.na(fireTreatment)) {
+    return(list(treatment = "unspecified", windowYears = NA_integer_))
+  }
+  if (identical(fireTreatment, "separate")) {
+    return(list(treatment = "separate", windowYears = NA_integer_))
+  }
+  if (!is.character(fireTreatment) || !grepl("^merged:[1-9][0-9]{0,2}$", fireTreatment)) bad()
+  n <- as.integer(sub("^merged:", "", fireTreatment))
+  if (n > maxFireWindowYears) bad()
+  list(treatment = "merged", windowYears = n)
+}
+
+#' The method of a framework variant
+#'
+#' Reads the method fields of a variant, inherited along [variantChain()]:
+#' `metric`, `bufferRule`, `mergeRule`, `fireTreatment` and `specialFun` come
+#' from the most specific variant of the chain where they are not `NA`. A
+#' child variant therefore lists only the fields it changes. `methodVerified`
+#' is the variant's own, never inherited (an `NA` gives `FALSE`), and
+#' `zoiScale` is `1` until the registry has the column.
+#'
+#' @param framework A framework name.
+#' @param variant A variant of `framework`.
+#' @param frameworks A frameworks registry (see [registry()]).
+#' @return A one-row `data.table` with `framework`, `variant`, the five
+#'   inherited fields, `methodVerified` and `zoiScale`. Stops on an unknown
+#'   framework or variant.
+#' @export
+frameworkMethod <- function(framework, variant, frameworks = registry("frameworks")) {
+  chain <- variantChain(framework, variant, frameworks)
+  keep <- frameworks$framework == framework
+  fw <- frameworks[keep, , drop = FALSE]
+  fw <- fw[match(chain, fw$variant), , drop = FALSE]
+  first <- function(col) {
+    v <- fw[[col]]
+    v <- v[!is.na(v)]
+    if (length(v)) v[1L] else NA_character_
+  }
+  data.table::data.table(
+    framework = framework, variant = variant,
+    metric = first("metric"), bufferRule = first("bufferRule"),
+    mergeRule = first("mergeRule"), fireTreatment = first("fireTreatment"),
+    specialFun = first("specialFun"),
+    methodVerified = isTRUE(fw$methodVerified[1L]),
+    zoiScale = 1)
 }
 
 #' Zone-of-influence rules for a framework variant

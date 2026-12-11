@@ -4,7 +4,7 @@ chainFrameworks <- function(parents = c(plan = NA, b = "plan", c = "b")) {
     framework = "fw", variant = names(parents), parentVariant = unname(parents),
     metric = "areaUnionKm2",
     bufferRule = "byType", mergeRule = "unionPrecedence", fireTreatment = "separate",
-    specialFun = NA_character_, calibrated = TRUE, source = NA_character_,
+    specialFun = NA_character_, methodVerified = TRUE, source = NA_character_,
     evidence = "test fixture"
   )
 }
@@ -61,7 +61,7 @@ test_that("seeded rows hold the agreed values, with NA for empty fields", {
   expect_identical(nrow(row), 1L)
   expect_true(is.na(row$parentVariant))
   expect_true(is.na(row$specialFun))
-  expect_identical(row$calibrated, TRUE)
+  expect_identical(row$methodVerified, FALSE)
   expect_identical(row$metric, "areaUnionKm2")
 
   src <- registry("sources")
