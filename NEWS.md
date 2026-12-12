@@ -209,3 +209,9 @@
   `applyFeatureEvents()`, not row by row with `setStatus()`.
 * `applyFeatureEvents()` appends a validated event schedule in one step; events are
   validated on the complete schedule and returned in application order.
+* `accountedArea()` is the one implementation of the generator's area accounting
+  (per-feature clipped buffers summed across features, or unclipped footprints, with
+  the clipped union published beside it). `observedRates()` gives, per generator
+  class, the gross added exposure of features entering in `(years[1], years[2]]` in
+  the generator's units (percent of the study area per year), with departed area, the
+  missing-year share and the per-`yearBasis` exclusions.

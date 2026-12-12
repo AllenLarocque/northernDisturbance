@@ -1,4 +1,5 @@
 # Written by hand (roxygen is not run in CI); keep in step with @export tags.
+export(accountedArea)
 export(adaptCLDFFootprint)
 export(adaptECCC)
 export(adaptECCCFireHistory)
@@ -26,6 +27,7 @@ export(getSourceLayer)
 export(mapSourceTypes)
 export(mergeFeatures)
 export(newFeatures)
+export(observedRates)
 export(parseFireTreatment)
 export(parseOperatingLife)
 export(parseRecoveryRule)
