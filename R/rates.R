@@ -45,9 +45,20 @@ groupAreaM2 <- function(v, f, n) {
 #' The generator's seismic path (a union across iterations, `clusterLines`) is
 #' not mirrored: a `dataName` of `seismic` stops the call.
 #'
-#' A feature is a row of `newFeatures`, or the rows that share a `featureID`
-#' (they are dissolved together). Areas are measured in `ESRI:102002`, both
-#' inputs being projected to it when they are in another CRS.
+#' A feature is a row of `newFeatures`, or the rows that share a `featureID`.
+#' `buffered` dissolves the buffers of one feature's rows together; `footprint`
+#' sums the raw row areas of the feature (overlapping rows count twice), while
+#' `unionKm2` is always the clipped geometric union.
+#'
+#' Differences from the generator, for the comparison in Task 2a:
+#' * A buffer wholly outside the study area counts 0. The generator's
+#'   `clipToStudyArea` falls back to `terra::crop` when the intersection is empty
+#'   or errors; if that also throws, it keeps the raw buffer. An empty or failed
+#'   intersection here gives 0 (or propagates the error). The two differ only in
+#'   that error path.
+#' * Areas are measured in `ESRI:102002`, both inputs being projected to it when
+#'   they are in another CRS. The generator measures in its own raster CRS, so
+#'   compare the two in the same projection.
 #'
 #' @param newFeatures A `SpatVector`: the new features, one per row.
 #' @param studyArea A polygon `SpatVector`.
@@ -108,7 +119,11 @@ accountedArea <- function(newFeatures, studyArea, accounting = c("footprint", "b
   grpLabels <- if (is.null(by)) NULL else vals[first, by, drop = FALSE][!duplicated(grp), , drop = FALSE]
 
   shape <- newFeatures[, 0]
-  raw <- if (accounting == "footprint") groupAreaM2(shape, feat, nf) else NULL
+  # Footprint: the raw row areas summed per feature, undissolved and unclipped,
+  # as the generator sums them (generateDisturbancesShp.R:1520).
+  raw <- if (accounting == "footprint") {
+    as.numeric(rowsum(rowAreaM2(shape), feat, reorder = TRUE)[, 1])
+  } else NULL
   if (n && accounting == "buffered") shape <- terra::buffer(shape, width = bufferM)
   # Clip to the study area, keeping the feature each piece came from. A feature
   # wholly outside has no piece (terra warns about it; that is not news here).
@@ -162,10 +177,20 @@ checkAccounting <- function(accounting, caller) {
 #' share stops the call. `note` gives the excluded count per `yearBasis` and the
 #' `unionKm2` of the accounted features.
 #'
+#' `missingYearShare` is the fraction unusable among the candidates selected by
+#' their **recorded** dates. A feature whose true onset was in the period but
+#' whose recorded date (a detection or vintage year) falls outside it is not a
+#' candidate and so is not in the share; the share is a lower bound on the
+#' dating problem, and should be confirmed as a gate before it is used for
+#' historical calibration. A plan that never became active is not a candidate
+#' and its removal is not a departure.
+#'
 #' Connecting classes (roads) have no rate: `disturbanceRate`,
 #' `addedKm2PerYear` and `meanSiteKm2` are `NA`; `nNewSites`, `missingYearShare`
 #' and `note` are still reported. `nNewSites` and `meanSiteKm2` (mean raw
 #' footprint of the counted features) support the choice of rate bounds.
+#' Which classes are connecting is a constant (`roads/roads`) until a second
+#' connecting class exists; then the purpose belongs in the registry.
 #'
 #' @param x A `disturbanceFeatures` object.
 #' @param studyArea A polygon `SpatVector`.
@@ -233,7 +258,9 @@ observedRates <- function(x, studyArea, years, accounting = c("footprint", "buff
   }
   m <- match(paste(st$type, geomOf), paste(maps$type, maps$geometry))
   cls <- mapClassKey(maps)
-  planned <- st$status %in% c("proposed", "authorized") & is.na(entry)
+  # Never activated: loaded as a plan and with no entry year (even if a later
+  # transition cancelled it). Not an onset, not missing, not a departure.
+  planned <- a$status %in% c("proposed", "authorized") & is.na(entry)
   onsetBasis <- !a$origin %in% "observed" | a$yearBasis %in% "onset"
 
   rows <- lapply(unique(cls), function(k) {
@@ -263,7 +290,7 @@ observedRates <- function(x, studyArea, years, accounting = c("footprint", "buff
       g <- x[[geom]]
       rowAreaM2(g[match(a$featureID[ids], g$featureID), ]) / 1e6
     }
-    departed <- inClass[!is.na(remYear[inClass]) & remYear[inClass] > y1 & remYear[inClass] <= y2]
+    departed <- inClass[!planned[inClass] & !is.na(remYear[inClass]) & remYear[inClass] > y1 & remYear[inClass] <= y2]
     departedKm2 <- if (geom == "polygons") sum(footprint(departed)) else NA_real_
     connecting <- k %in% connectingClasses
     km2 <- NA_real_

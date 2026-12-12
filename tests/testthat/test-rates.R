@@ -233,3 +233,36 @@ test_that("observedRates validates its arguments", {
   expect_error(observedRates(x, orArea(), c(2009, 2019), maps = seis,
                              types = registry("disturbanceTypes")), "seismic")
 })
+
+test_that("a repeated featureID: footprint sums raw rows, buffered dissolves within the feature", {
+  # Two 1 km2 rows of one feature, offset 500 m, sharing 0.5 km2.
+  v <- orVec(c(20000, 20500), id = c("F", "F"))
+  f <- accountedArea(v, orArea(), "footprint")
+  expect_equal(f$accountedKm2, 2)
+  expect_equal(f$unionKm2, 1.5)
+  # Buffered: the feature is dissolved, so one buffer of the 1500 x 1000 m
+  # rectangle: 1.5e6 + 2 (1500 + 1000) 500 + pi 500^2 = 4 785 398 m2.
+  b <- accountedArea(v, orArea(), "buffered", 500)
+  expect_equal(b$accountedKm2, (1.5e6 + 2 * 2500 * 500 + pi * 500^2) / 1e6, tolerance = 0.01)
+  expect_equal(b$unionKm2, b$accountedKm2)
+})
+
+test_that("a planned site cancelled before activation is not a candidate or a departure", {
+  x <- orMines(20000, 2010)
+  p <- data.frame(featureID = "p1", type = "mineActive", status = "authorized",
+                  yearOn = NA_integer_, yearOff = NA_integer_, origin = "observed",
+                  source = NA_character_, yearBasis = NA_character_, stringsAsFactors = FALSE)
+  x <- addFeatures(x, p, orVec(60000, id = "p1"))
+  x <- setStatus(x, "p1", "removed", 2012L, source = "test")
+  r <- orRates(x)
+  expect_equal(r$missingYearShare[1], 0)
+  expect_equal(r$departedKm2[1], 0)
+  expect_identical(r$nNewSites[1], 1L)
+  # An observed, undated site with a real removal keeps its treatment: it is a
+  # missing-year candidate and its footprint departed.
+  y <- orMines(c(20000, 60000), c(2010, NA), basis = c("onset", NA), yearOff = c(NA, 2012L))
+  expect_error(orRates(y), "missing")
+  ry <- orRates(y, maxMissingShare = 0.5)
+  expect_equal(ry$missingYearShare[1], 0.5)
+  expect_equal(ry$departedKm2[1], 1)
+})
