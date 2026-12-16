@@ -62,10 +62,13 @@ registryColumns <- function(name) {
     # key. coverageGroup: inventories of one group are alternatives over the
     # same ground, never counted together; NA is the inventory (see
     # sourceInventories() and checkInventories()).
+    # checksum, accessed: for a source read once by a person, such as a plan
+    # document (no adapter): the SHA-256 of the file read and the date it was
+    # fetched (YYYY-MM-DD). Empty for the live layers.
     sources = c(sourceKey = chr, url = chr, geometry = chr, licence = chr,
                 jurisdiction = chr, adapter = chr, coverageStart = num,
                 coverageEnd = num, fireKind = chr, inventory = chr,
-                coverageGroup = chr),
+                coverageGroup = chr, checksum = chr, accessed = chr),
     # defersToCodeClass: for a label that can sit on a coded feature (a bridge),
     # the disturbanceTypes class(es), "|"-separated, whose code type wins over
     # the label's type (see adaptILC()).
@@ -263,7 +266,9 @@ keyString <- function(dt, keys) {
 #'   [registryColumns()] (names, order or class), a missing (`NA` or empty)
 #'   key value, a duplicate key, a row with neither `source` nor `evidence`
 #'   (an assumption must say so in `evidence`), for `sources`, an `adapter`
-#'   that is not `<function>:<argument>` or is used by two sources, for
+#'   that is not `<function>:<argument>` or is used by two sources, a
+#'   `checksum` that is not a 64-digit hexadecimal SHA-256 or an `accessed`
+#'   that is not a date written `YYYY-MM-DD` (both may be `NA`), for
 #'   `typeMaps`, a `defersToCodeClass` that is not a class of the shipped
 #'   disturbanceTypes registry, and, for `zoiRules`, a
 #'   negative `zoiM`, `zoiMaxM < zoiM`, or a `countsStatus` entry
@@ -324,6 +329,16 @@ validateRegistry <- function(name, dt, unitSets = NULL, .partial = FALSE) {
     if (any(dup)) {
       fail("duplicate adapter (two sources would be passed as one argument): ",
            idList(paste0(key[dup], " = ", dt$adapter[dup])))
+    }
+    bad <- !is.na(dt$checksum) & !grepl("\\A[0-9A-Fa-f]{64}\\z", dt$checksum, perl = TRUE)
+    if (any(bad)) {
+      fail("checksum must be a SHA-256 (64 hexadecimal digits) or empty: ", idList(key[bad]))
+    }
+    bad <- !is.na(dt$accessed) &
+      (!grepl("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}\\z", dt$accessed, perl = TRUE) |
+         is.na(as.Date(dt$accessed, format = "%Y-%m-%d")))
+    if (any(bad)) {
+      fail("accessed must be a date written YYYY-MM-DD, or empty: ", idList(key[bad]))
     }
     for (col in c("coverageStart", "coverageEnd")) {
       bad <- !is.na(dt[[col]]) & (!is.finite(dt[[col]]) | dt[[col]] != round(dt[[col]]))

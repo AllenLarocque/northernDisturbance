@@ -215,3 +215,10 @@
   class, the gross added exposure of features entering in `(years[1], years[2]]` in
   the generator's units (percent of the study area per year), with departed area, the
   missing-year share and the per-`yearBasis` exclusions.
+* GNWT 2019 boreal range planning framework (`gnwtBoreal2019`): human disturbance
+  tiers and total disturbance limits for the five NWT regions, transcribed from the
+  published document with printed page numbers. Its fire window is 41 calendar years
+  (`merged:41`, as the document counts 1977-2017). `countsInventories` is empty and
+  `methodVerified` `FALSE` until the project chooses its inventories; a run stops
+  before then. The `sources` registry gains `checksum` (SHA-256) and `accessed`
+  (`YYYY-MM-DD`), so a new source row in an override table must carry both.
