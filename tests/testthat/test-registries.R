@@ -69,10 +69,12 @@ test_that("seeded rows hold the agreed values, with NA for empty fields", {
   expect_setequal(src$sourceKey, c("cldfRAA", "cldfFootprint", "cldfTotal",
                                    "ilcLines", "ilcAreas", "ecccNT1Range",
                                    "ecccNT1Regions", "ecccHumanLines", "ecccHumanPolys",
-                                   "ecccFire40", "ecccFireHistory"))
+                                   "ecccFire40", "ecccFireHistory",
+                                   "gnwt2019Framework"))
   expect_true(all(is.na(src$licence)))
+  # The framework is a document (see test-gnwt2019.R); the others are GNWT layers.
   expect_true(all(startsWith(
-    src$url, "https://www.apps.geomatics.gov.nt.ca/arcgis/rest/services/GNWT/")))
+    src[sourceKey != "gnwt2019Framework"]$url, "https://www.apps.geomatics.gov.nt.ca/arcgis/rest/services/GNWT/")))
   expect_identical(src[sourceKey == "ilcLines"]$url, paste0(
     "https://www.apps.geomatics.gov.nt.ca/arcgis/rest/services/GNWT/",
     "Environment_LCC/MapServer/213"))

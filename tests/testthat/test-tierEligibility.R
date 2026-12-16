@@ -59,7 +59,9 @@ test_that("shipped unitSets and frameworkUnits hold the agreed rows", {
   tiered <- fu[tiered == TRUE]
   expect_setequal(paste(tiered$framework, tiered$unitSet, tiered$metric, sep = "/"),
                   c("bathurstCLDF/cldfRAA/totalDisturbanceKm2",
-                    "ecccBoreal/nt1Range/totalDisturbedPct"))
+                    "ecccBoreal/nt1Range/totalDisturbedPct",
+                    "gnwtBoreal2019/nt1Regions/humanDisturbedPct",
+                    "gnwtBoreal2019/nt1Regions/totalDisturbedPct"))
   expect_true(all(fu$unitSet[fu$framework == "ecccBoreal"] %in% c("nt1Range", "nt1Regions")))
   sa <- registry("studyAreas")
   expect_identical(names(sa)[3:4], c("extentSource", "unitSets"))
