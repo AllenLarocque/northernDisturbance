@@ -156,6 +156,47 @@ test_that("checkFireInputs: snapshot only at its vintage (both directions error)
                "ecccFire40.*coverage")
 })
 
+# A snapshot is one merged layer dated at its vintage: its coverage must be the
+# fire window exactly. `start` is its coverageStart (vintage 2024).
+snapChk <- function(start = 1985, ..., treatment = "merged:40") {
+  s <- srcs()
+  s[sourceKey == "ecccFire40", coverageStart := start]
+  chk(fireFeatures("ecccFire40", "fireSnapshot", 2024L), sources = s,
+      selected = "ecccFire40", treatment = treatment, ...)
+}
+
+test_that("checkFireInputs: a snapshot without coverageStart is an error", {
+  expect_error(snapChk(NA_real_),
+               "ecccFire40 has no coverageStart.*fill it from the layer's metadata")
+})
+
+test_that("checkFireInputs: a snapshot covering exactly the window passes", {
+  r <- snapChk(1985, treatment = "merged:40")
+  expect_false(r$provisional)
+  expect_identical(r$sources, "ecccFire40")
+  expect_false(snapChk(1984, treatment = "merged:41")$provisional)
+})
+
+test_that("checkFireInputs: a snapshot that starts after the window misses years", {
+  expect_error(snapChk(1985, treatment = "merged:41"),
+               "ecccFire40.*covers 1985 to 2024.*1984 to 2024.*misses 1984$")
+  expect_error(snapChk(1990, treatment = "merged:40"), "misses 1985 to 1989$")
+})
+
+test_that("checkFireInputs: a snapshot with fire older than the window is an error", {
+  expect_error(snapChk(1984, treatment = "merged:40"),
+               "ecccFire40.*covers 1984 to 2024.*1985 to 2024.*1984.*cannot be trimmed")
+  expect_error(snapChk(1985, treatment = "merged:20"),
+               "1985 to 2004.*cannot be trimmed")
+})
+
+test_that("checkFireInputs: allowProvisionalFire does not relax a snapshot's window", {
+  expect_error(snapChk(1985, treatment = "merged:41", prov = TRUE), "misses 1984")
+  expect_error(snapChk(1984, treatment = "merged:40", prov = TRUE), "cannot be trimmed")
+  expect_error(snapChk(NA_real_, prov = TRUE), "coverageStart")
+  expect_error(snapChk(1985, year = 2025L, prov = TRUE), "vintage 2024.*2025")
+})
+
 test_that("checkFireInputs: annual fire needs [F-N+1, F] inside the coverage", {
   expect_no_error(chk(year = 2024L))
   expect_error(chk(year = 2024L, sources = srcs(1990L, 2024L)), "ecccFireHistory coverage is 1990 to 2024.*1985 to 2024")
