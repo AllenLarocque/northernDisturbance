@@ -13,8 +13,12 @@
 #' is set), whether or not they returned records: coverage comes from source
 #' metadata, so a burn-free year passes and a missing source is not mistaken
 #' for zero fire. Then:
-#' * a `snapshot` source is allowed only when `F` equals its vintage
-#'   (`coverageEnd`); a lower or a higher `F` both stop the call;
+#' * a `snapshot` source is one merged layer whose features all carry the
+#'   vintage year, so no year can be added or trimmed later: `F` must equal its
+#'   vintage (`coverageEnd`) and its `coverageStart` must equal the window start
+#'   `F - N + 1`. A lower or a higher `F`, a snapshot that starts later (it
+#'   misses years) or earlier (it holds fire older than the window), and a
+#'   missing `coverageStart` or `coverageEnd` all stop the call;
 #' * an `annual` source needs `[F - N + 1, F]` inside its
 #'   `[coverageStart, coverageEnd]`, unless `allowProvisionalFire` is `TRUE`
 #'   (set it only on the project lead's approval; the result says so, for the
@@ -35,7 +39,7 @@
 #' @param fireTreatment The variant's resolved `fireTreatment`: `separate`,
 #'   `merged:<N>` or `NA` (see [parseFireTreatment()]).
 #' @param allowProvisionalFire `TRUE` to let an annual source's coverage fall
-#'   short of the window.
+#'   short of the window. It never relaxes the rules for a `snapshot` source.
 #' @return Invisibly, a list of `checked` (`FALSE` when nothing needed
 #'   checking), `fireYear` (`F`), `windowYears`, `sources` (the fire sources
 #'   checked) and `provisional` (`TRUE` only when a gap was allowed).
@@ -96,9 +100,23 @@ checkFireInputs <- function(x, year = NULL, fireYear = NA, sources = registry("s
         fail("source ", key, " has no coverageEnd (the snapshot vintage) in the sources ",
              "registry; fill it from the layer's metadata")
       }
+      if (is.na(start)) {
+        fail("source ", key, " has no coverageStart (the snapshot's first fire year) in the ",
+             "sources registry; fill it from the layer's metadata")
+      }
       if (F != end) {
         fail("source ", key, " is a snapshot with vintage ", end, " and cannot give fire at ",
              F, " (the fire year); use ", end, ", or an annual fire source")
+      }
+      from <- F - n + 1L
+      if (start != from) {
+        msg <- paste0("source ", key, " is a snapshot that covers ", start, " to ", end,
+                      " but the fire window is ", from, " to ", F, " (merged:", n,
+                      ", fire year ", F, ")")
+        span <- function(a, b) if (a == b) a else paste(a, "to", b)
+        if (start > from) fail(msg, "; it misses ", span(from, start - 1))
+        fail(msg, "; it holds fire of ", span(start, from - 1), ", older than the window, ",
+             "which cannot be trimmed; use an annual fire source")
       }
     } else {
       if (is.na(start) || is.na(end)) {

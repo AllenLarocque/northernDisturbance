@@ -222,3 +222,9 @@
   `methodVerified` `FALSE` until the project chooses its inventories; a run stops
   before then. The `sources` registry gains `checksum` (SHA-256) and `accessed`
   (`YYYY-MM-DD`), so a new source row in an override table must carry both.
+* Fix: `checkFireInputs()` now requires a `snapshot` fire source to cover the
+  fire window exactly. Before, only the vintage was checked, so a 1985-2024
+  snapshot passed `merged:41` at fire year 2024 although that window needs
+  1984. A missing `coverageStart`, a later one (years missed) or an earlier one
+  (older fire that cannot be trimmed) now stops the call;
+  `allowProvisionalFire` covers annual sources only.
