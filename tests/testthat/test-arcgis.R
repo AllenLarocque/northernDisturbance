@@ -6,21 +6,47 @@
 
 fakeLayerUrl <- "https://example.invalid/arcgis/rest/services/X/MapServer/1"
 
-geojsonPoints <- function(ids) {
+# GeoJSON page of features `ids`. `type` is the layer's geometry type ("point",
+# "line" or "polygon"; the odd ids of a line or polygon layer are the Multi
+# form, as ArcGIS mixes them). Ids in `empty` have no geometry: `emptyGeom` is
+# the geometry member written for them ("null" is what ArcGIS sends).
+geojsonPoints <- function(ids, empty = integer(0), type = "point",
+                          emptyGeom = "null") {
+  geom <- function(i) {
+    x <- -115 + i / 10
+    y <- 62 + i / 10
+    odd <- i %% 2L == 1L
+    switch(type,
+      point = sprintf('{"type":"Point","coordinates":[%.4f,%.4f]}', x, y),
+      line = if (odd) {
+        sprintf('{"type":"MultiLineString","coordinates":[[[%.4f,%.4f],[%.4f,%.4f]]]}',
+                x, y, x + 0.5, y + 0.5)
+      } else {
+        sprintf('{"type":"LineString","coordinates":[[%.4f,%.4f],[%.4f,%.4f]]}',
+                x, y, x + 0.5, y + 0.5)
+      },
+      polygon = {
+        ring <- sprintf("[[%.4f,%.4f],[%.4f,%.4f],[%.4f,%.4f],[%.4f,%.4f]]",
+                        x, y, x + 0.5, y, x + 0.5, y + 0.5, x, y)
+        if (odd) sprintf('{"type":"MultiPolygon","coordinates":[[%s]]}', ring)
+        else sprintf('{"type":"Polygon","coordinates":[%s]}', ring)
+      })
+  }
   feats <- vapply(ids, function(i) {
-    sprintf(paste0('{"type":"Feature","id":%d,"geometry":{"type":"Point",',
-                   '"coordinates":[%.4f,%.4f]},"properties":{"OBJECTID":%d,',
-                   '"NAME":"f%d"}}'),
-            i, -115 + i / 10, 62 + i / 10, i, i)
+    sprintf(paste0('{"type":"Feature","id":%d,"geometry":%s,"properties":{',
+                   '"OBJECTID":%d,"NAME":"f%d"}}'),
+            i, if (i %in% empty) emptyGeom else geom(i), i, i)
   }, character(1))
   paste0('{"type":"FeatureCollection","features":[',
          paste(feats, collapse = ","), "]}")
 }
 
 # A fetch(url, query) that serves `served` features (OBJECTID 1..served)
-# while reporting `count`. Records every call in env$calls.
+# while reporting `count`. Records every call in env$calls. Features in `empty`
+# have no geometry (see geojsonPoints()); `count` includes them, as ArcGIS does.
 fakeFetch <- function(count, served = count, maxRecordCount = 1000,
-                      env = new.env()) {
+                      env = new.env(), empty = integer(0), type = "point",
+                      emptyGeom = "null") {
   env$calls <- list()
   force(served)
   function(url, query) {
@@ -41,7 +67,8 @@ fakeFetch <- function(count, served = count, maxRecordCount = 1000,
     off <- as.integer(query$resultOffset)
     n <- as.integer(query$resultRecordCount)
     ids <- seq_len(served)
-    geojsonPoints(ids[ids > off & ids <= off + n])
+    geojsonPoints(ids[ids > off & ids <= off + n], empty = empty, type = type,
+                  emptyGeom = emptyGeom)
   }
 }
 
@@ -408,4 +435,225 @@ test_that("getSourceLayer stops on a local fixture without a CRS", {
     expect_error(getSourceLayer("cldfRAA", tempdir(), overrides = list(sources = src)),
                  "has no CRS")
   }
+})
+
+# Records without geometry (ecccHumanLines, layer 181: 8 of 30,178). GDAL's
+# GeoJSON reader gives a page that mixes null and real geometries to terra
+# without a geometry type, and terra::vect() then keeps only the null records.
+
+readBack <- function(dest) terra::vect(dest)
+
+test_that("an empty record first on a page: the others are read, it is reported", {
+  dest <- withr::local_tempfile(fileext = ".gpkg")
+  expect_message(
+    arcgisLayer(fakeLayerUrl, dest, pageSize = 3,
+                fetch = fakeFetch(7, empty = 1L)),
+    "1 record without geometry.*OBJECTID 1")
+  v <- readBack(dest)
+  expect_equal(nrow(v), 6L)
+  expect_setequal(v$OBJECTID, 2:7)
+  expect_false(anyNA(terra::crds(v)))
+})
+
+test_that("an empty record in the middle of a page: the others are read", {
+  dest <- withr::local_tempfile(fileext = ".gpkg")
+  expect_message(
+    arcgisLayer(fakeLayerUrl, dest, pageSize = 3,
+                fetch = fakeFetch(7, empty = 2L)),
+    "1 record without geometry.*OBJECTID 2")
+  v <- readBack(dest)
+  expect_setequal(v$OBJECTID, c(1L, 3:7))
+})
+
+test_that("an empty record last on a page, and on the last page", {
+  dest <- withr::local_tempfile(fileext = ".gpkg")
+  expect_message(
+    arcgisLayer(fakeLayerUrl, dest, pageSize = 3,
+                fetch = fakeFetch(7, empty = c(3L, 7L))),
+    "2 records without geometry.*OBJECTID 3, 7")
+  v <- readBack(dest)
+  expect_setequal(v$OBJECTID, c(1:2, 4:6))
+})
+
+test_that("a page with every record empty is skipped and the rest is read", {
+  env <- new.env()
+  dest <- withr::local_tempfile(fileext = ".gpkg")
+  expect_message(
+    arcgisLayer(fakeLayerUrl, dest, pageSize = 2,
+                fetch = fakeFetch(7, empty = 3:4, env = env)),
+    "2 records without geometry.*OBJECTID 3, 4")
+  expect_length(pageCalls(env), 4L)  # every page was requested
+  v <- readBack(dest)
+  expect_setequal(v$OBJECTID, c(1:2, 5:7))
+})
+
+test_that("empty records on several pages are all reported", {
+  dest <- withr::local_tempfile(fileext = ".gpkg")
+  expect_message(
+    arcgisLayer(fakeLayerUrl, dest, pageSize = 3,
+                fetch = fakeFetch(10, empty = c(2L, 5L, 6L, 10L))),
+    "4 records without geometry.*OBJECTID 2, 5, 6, 10")
+  expect_setequal(readBack(dest)$OBJECTID, c(1L, 3:4, 7:9))
+})
+
+test_that("a record whose geometry has no coordinates counts as empty", {
+  for (g in c('{"type":"Point","coordinates":[]}',
+              '{"type":"LineString","coordinates":[]}',
+              '{"type":"Polygon","coordinates":[]}',
+              '{"type":"MultiPolygon","coordinates":[[]]}',
+              '{"type":"GeometryCollection","geometries":[]}',
+              '{}')) {
+    dest <- withr::local_tempfile(fileext = ".gpkg")
+    expect_message(
+      arcgisLayer(fakeLayerUrl, dest, pageSize = 3,
+                  fetch = fakeFetch(5, empty = 2L, emptyGeom = g)),
+      "1 record without geometry.*OBJECTID 2", info = g)
+    expect_setequal(readBack(dest)$OBJECTID, c(1L, 3:5))
+  }
+})
+
+test_that("line layers: empty records are left out, mixed Multi/single kept", {
+  # `coordinates: []` is what ArcGIS sends for an empty polyline (layer 181).
+  for (g in c('{"type":"LineString","coordinates":[]}', "null")) {
+    dest <- withr::local_tempfile(fileext = ".gpkg")
+    expect_message(
+      arcgisLayer(fakeLayerUrl, dest, pageSize = 4,
+                  fetch = fakeFetch(9, empty = c(1L, 6L), type = "line",
+                                    emptyGeom = g)),
+      "2 records without geometry", info = g)
+    v <- readBack(dest)
+    expect_equal(terra::geomtype(v), "lines")
+    expect_setequal(v$OBJECTID, c(2:5, 7:9))
+    expect_true(all(terra::perim(v) > 0))
+  }
+})
+
+test_that("polygon layers: empty records are left out, not kept as empty rows", {
+  dest <- withr::local_tempfile(fileext = ".gpkg")
+  expect_message(
+    arcgisLayer(fakeLayerUrl, dest, pageSize = 4,
+                fetch = fakeFetch(9, empty = c(2L, 9L), type = "polygon")),
+    "2 records without geometry")
+  v <- readBack(dest)
+  expect_equal(terra::geomtype(v), "polygons")
+  expect_setequal(v$OBJECTID, c(1L, 3:8))
+  expect_true(all(terra::expanse(v) > 0))
+})
+
+test_that("no empty records: no message, and the pages are used as they came", {
+  dest <- withr::local_tempfile(fileext = ".gpkg")
+  expect_no_message(arcgisLayer(fakeLayerUrl, dest, pageSize = 3,
+                                fetch = fakeFetch(7)))
+  expect_equal(nrow(readBack(dest)), 7L)
+})
+
+test_that("the count check adds the empty records to those read", {
+  dir <- withr::local_tempdir()
+  dest <- file.path(dir, "layer.gpkg")
+  # The server reports 8 but serves 7 (one of them empty): 6 read + 1 empty != 8.
+  expect_error(suppressMessages(
+    arcgisLayer(fakeLayerUrl, dest, pageSize = 3,
+                fetch = fakeFetch(8, served = 7, empty = 4L))),
+    "expected 8 features, got 6 with geometry and 1 without")
+  expect_false(file.exists(dest))
+  expect_length(list.files(dir, all.files = TRUE, no.. = TRUE), 0L)
+})
+
+test_that("every record empty is an error, not an empty file", {
+  dir <- withr::local_tempdir()
+  dest <- file.path(dir, "layer.gpkg")
+  expect_error(suppressMessages(
+    arcgisLayer(fakeLayerUrl, dest, pageSize = 2,
+                fetch = fakeFetch(4, empty = 1:4))),
+    "no record has geometry")
+  expect_false(file.exists(dest))
+})
+
+test_that("an empty record repeated on two pages is caught as a duplicate", {
+  # Page 2 starts with OBJECTID 3 again, which has no geometry on either page.
+  dup <- function(url, query) {
+    if (identical(query$f, "geojson")) {
+      off <- as.integer(query$resultOffset)
+      return(geojsonPoints(if (off == 0L) 1:3 else c(3L, 4L, 5L), empty = 3L))
+    }
+    fakeFetch(6)(url, query)
+  }
+  dest <- withr::local_tempfile(fileext = ".gpkg")
+  expect_error(suppressMessages(arcgisLayer(fakeLayerUrl, dest, pageSize = 3,
+                                            fetch = dup)),
+               "duplicate OBJECTID")
+})
+
+test_that("a long list of empty records is shortened in the message", {
+  dest <- withr::local_tempfile(fileext = ".gpkg")
+  msg <- tryCatch(
+    arcgisLayer(fakeLayerUrl, dest, pageSize = 200,
+                fetch = fakeFetch(130, empty = 11:130)),
+    message = function(m) conditionMessage(m))
+  expect_match(msg, "120 records without geometry")
+  expect_match(msg, "OBJECTID 11, 12, ")
+  expect_match(msg, "and 70 more")
+  expect_no_match(msg, "130")
+})
+
+test_that("kept records come through a rewritten page unchanged", {
+  # A page with an empty record is rewritten before terra reads it. Coordinates
+  # to full double precision, nulls, quotes and non-ASCII text must survive.
+  feat <- function(i, geom, props) {
+    sprintf('{"type":"Feature","id":%d,"geometry":%s,"properties":%s}', i, geom,
+            props)
+  }
+  pt <- function(x, y) sprintf('{"type":"Point","coordinates":[%.17g,%.17g]}', x, y)
+  f1 <- feat(1L, pt(-115.12345678901234, 62 + 1 / 3),
+             '{"OBJECTID":1,"NAME":"caf\\u00e9 \\"A\\" \\\\ \u00e9","VAL":0.1,"NOTE":null}')
+  f2 <- feat(2L, pt(-114.5, 62.5),
+             '{"OBJECTID":2,"NAME":"b","VAL":1234567890.123456,"NOTE":"x"}')
+  fEmpty <- feat(3L, "null", '{"OBJECTID":3,"NAME":"c","VAL":null,"NOTE":null}')
+  page <- function(...) {
+    paste0('{"type":"FeatureCollection","features":[', paste(c(...), collapse = ","),
+           "]}")
+  }
+  meta <- paste0('{"name":"x","objectIdField":"OBJECTID","maxRecordCount":10,',
+                 '"fields":[{"name":"OBJECTID","type":"esriFieldTypeOID"},',
+                 '{"name":"NAME","type":"esriFieldTypeString"},',
+                 '{"name":"VAL","type":"esriFieldTypeDouble"},',
+                 '{"name":"NOTE","type":"esriFieldTypeString"}]}')
+  serve <- function(pageText, count) {
+    function(url, query) {
+      if (identical(url, fakeLayerUrl)) return(meta)
+      if (identical(query$returnCountOnly, "true")) return(sprintf('{"count":%d}', count))
+      pageText
+    }
+  }
+  clean <- withr::local_tempfile(fileext = ".gpkg")
+  arcgisLayer(fakeLayerUrl, clean, fetch = serve(page(f1, f2), 2L))
+  withEmpty <- withr::local_tempfile(fileext = ".gpkg")
+  suppressMessages(arcgisLayer(fakeLayerUrl, withEmpty,
+                               fetch = serve(page(f1, fEmpty, f2), 3L)))
+  a <- terra::vect(clean)
+  b <- terra::vect(withEmpty)
+  expect_identical(terra::as.data.frame(b), terra::as.data.frame(a))
+  expect_identical(terra::crds(b), terra::crds(a))
+})
+
+test_that("getSourceLayer stops on a local file that terra would read short", {
+  # Same terra behaviour as for a downloaded page: an empty record among real
+  # ones makes terra::vect() return only the empty record. A local file is not
+  # rewritten, so a silent loss of the rest is turned into an error.
+  fixture <- withr::local_tempfile(fileext = ".geojson")
+  writeLines(geojsonPoints(1:3, empty = 2L), fixture)
+  src <- registry("sources")[sourceKey == "cldfRAA"]
+  src$url <- fixture
+  expect_error(
+    suppressWarnings(getSourceLayer("cldfRAA", tempdir(), overrides = list(sources = src))),
+    "read 1 of 3 records")
+})
+
+test_that("getSourceLayer reads a local file with no empty record as before", {
+  fixture <- withr::local_tempfile(fileext = ".geojson")
+  writeLines(geojsonPoints(1:3), fixture)
+  src <- registry("sources")[sourceKey == "cldfRAA"]
+  src$url <- fixture
+  out <- getSourceLayer("cldfRAA", tempdir(), overrides = list(sources = src))
+  expect_equal(nrow(out), 3L)
 })

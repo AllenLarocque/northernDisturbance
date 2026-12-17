@@ -16,6 +16,17 @@
 #' and the result is projected to `crs`. The object-ID field is always
 #' requested, so duplicate features across pages are detected.
 #'
+#' Records without geometry are left out. ArcGIS sends them as a geometry with
+#' no coordinates (layer 181: `{"type":"LineString","coordinates":[]}`; Esri
+#' JSON `"paths":[]`) or as `null`; both count. A message gives their number
+#' and object IDs, and the count check is features read plus records left out
+#' against the server's count. They are taken out of the page text before
+#' terra reads it: on a page that mixes empty and real geometries
+#' [terra::vect()] drops the real features (points, lines) or keeps the empty
+#' ones as empty rows (polygons). Only a page that has empty records is
+#' re-written, with numbers kept to full double precision. A layer in which no
+#' record has geometry is an error.
+#'
 #' Column types come from the layer metadata's `fields`, not from what GDAL
 #' guesses page by page: integer for `esriFieldTypeOID`, `SmallInteger` and
 #' `Integer`; numeric for `Double` and `Single`; character for `String`,
@@ -75,7 +86,7 @@ arcgisLayer <- function(url, destfile, where = "1=1", outFields = "*",
   dir.create(pageDir)
   on.exit(unlink(pageDir, recursive = TRUE), add = TRUE)
   offsets <- seq(0L, count - 1L, by = pageSize)
-  pages <- lapply(offsets, function(off) {
+  read <- lapply(offsets, function(off) {
     txt <- fetch(queryUrl, list(
       where = where, outFields = outFields, orderByFields = oid,
       resultOffset = as.character(off), resultRecordCount = as.character(pageSize),
@@ -85,23 +96,104 @@ arcgisLayer <- function(url, destfile, where = "1=1", outFields = "*",
       # metres. Requesting the native CRS avoids the round trip; check it
       # against the live server (down with HTTP 504 since 2026-12-10).
       returnGeometry = "true", outSR = "4326", f = "geojson"))
-    arcgisCheckBody(txt)
+    body <- arcgisCheckBody(txt)
+    if (!is.list(body$features)) {
+      fail("page at offset ", off, " has no \"features\" list")
+    }
+    # Records without geometry never reach terra: see dropEmptyGeometry().
+    split <- dropEmptyGeometry(body, oid, off)
+    if (!length(split$body$features)) {
+      return(list(vect = NULL, empty = split$empty))
+    }
+    if (length(split$empty)) txt <- pageJson(split$body)
     pageFile <- file.path(pageDir, paste0("page", off, ".geojson"))
     writeLines(txt, pageFile, useBytes = TRUE)
     # DATE_AS_STRING: keep GDAL from guessing dates from text; types are set
     # from the layer metadata in combinePages().
-    terra::vect(pageFile, opts = "DATE_AS_STRING=YES")
+    list(vect = terra::vect(pageFile, opts = "DATE_AS_STRING=YES"),
+         empty = split$empty)
   })
-  v <- combinePages(pages, fieldTypes)
-  if (nrow(v) != count) {
-    fail("expected ", count, " features, got ", nrow(v))
+  pages <- Filter(Negate(is.null), lapply(read, `[[`, "vect"))
+  emptyIds <- unlist(lapply(read, `[[`, "empty"), use.names = FALSE)
+  nEmpty <- length(emptyIds)
+  if (!length(pages)) {
+    fail("no record has geometry (", nEmpty, " of ", count, " records are empty)")
   }
-  if (oid %in% names(v) && anyDuplicated(v[[oid, drop = TRUE]])) {
+  v <- combinePages(pages, fieldTypes)
+  if (nrow(v) + nEmpty != count) {
+    fail("expected ", count, " features, got ", nrow(v), " with geometry and ",
+         nEmpty, " without")
+  }
+  ids <- c(if (oid %in% names(v)) as.character(v[[oid, drop = TRUE]]), emptyIds)
+  if (anyDuplicated(ids[!is.na(ids)])) {
     fail("duplicate ", oid, " values across pages")
   }
+  if (nEmpty) reportEmptyGeometry(emptyIds, oid, url)
   v <- terra::project(v, crs)
   writeVectorAtomic(v, destfile)
   invisible(destfile)
+}
+
+# Splits a parsed GeoJSON page (as from arcgisCheckBody()) into the features
+# with geometry and the IDs of those without. Returns list(body = the page
+# with only the features that have geometry, empty = character vector of the
+# empty records' IDs, in page order).
+#
+# Why (checked against terra 1.9-60, GDAL 3.8.4): a GeoJSON page that mixes
+# empty (null, or no coordinates) and real geometries is read by terra::vect()
+# as one layer of the type it gives the empty records ("polygons"). With the warning "Ignoring n point
+# geometries" it returns only the null records. A point or line page therefore
+# loses all its real features and the later rbind fails; a polygon page keeps
+# the real ones but also the null records as empty rows (ecccHumanLines, layer
+# 181: 8 of 30,178 records). Taking them out before terra sees the page fixes
+# both.
+dropEmptyGeometry <- function(body, oid, off) {
+  feats <- body$features
+  empty <- vapply(feats, function(f) geometryIsEmpty(f$geometry), logical(1))
+  ids <- character(0)
+  if (any(empty)) {
+    ids <- vapply(which(empty), function(k) featureId(feats[[k]], oid, off, k),
+                  character(1))
+    body$features <- feats[!empty]
+  }
+  list(body = body, empty = ids)
+}
+
+# TRUE for a GeoJSON geometry that is null, has no coordinates (what the server
+# sends for an empty polyline: {"type":"LineString","coordinates":[]}), or is a
+# collection of such geometries.
+geometryIsEmpty <- function(g) {
+  if (is.null(g) || !length(g)) return(TRUE)
+  if (identical(g$type, "GeometryCollection")) {
+    return(all(vapply(g$geometries, geometryIsEmpty, logical(1))))
+  }
+  length(unlist(g$coordinates)) == 0L
+}
+
+# The record's object ID as text: its `oid` property, else the feature `id`,
+# else its place in the page.
+featureId <- function(f, oid, off, k) {
+  id <- f$properties[[oid]] %||% f$id
+  if (is.null(id) || length(id) != 1L || is.na(id)) {
+    return(paste0("(unknown: page offset ", off, ", record ", k, ")"))
+  }
+  if (is.numeric(id)) format(id, scientific = FALSE, trim = TRUE) else as.character(id)
+}
+
+# JSON text of a parsed page. 17 significant digits read back as the same
+# double, so coordinates and values are what the server sent.
+pageJson <- function(body) {
+  as.character(jsonlite::toJSON(body, auto_unbox = TRUE, null = "null",
+                                digits = I(17)))
+}
+
+# Tells which records were left out; the IDs are shortened past `maxShown`.
+reportEmptyGeometry <- function(ids, oid, url, maxShown = 50L) {
+  n <- length(ids)
+  more <- if (n > maxShown) paste0(", and ", n - maxShown, " more") else ""
+  message("arcgisLayer: left out ", n, " record", if (n != 1L) "s",
+          " without geometry (", oid, " ", paste(utils::head(ids, maxShown), collapse = ", "),
+          more, "): ", url)
 }
 
 # outFields with the object-ID field added when it is not "*" and lacks it.
@@ -367,6 +459,16 @@ getSourceLayer <- function(sourceKey, destinationPath, overrides = NULL) {
   layerUrl <- row$url
   if (file.exists(layerUrl)) {
     v <- terra::vect(layerUrl)
+    # A record without geometry among real ones makes terra::vect() return only
+    # the empty records (see dropEmptyGeometry()). A local file is not
+    # rewritten, so the loss is stopped, not left silent.
+    nFile <- nrow(terra::vect(layerUrl, proxy = TRUE))
+    if (nrow(v) != nFile) {
+      stop("getSourceLayer: terra read ", nrow(v), " of ", nFile, " records of ",
+           layerUrl, " for ", sourceKey, "; records without geometry next to real ",
+           "ones make it drop the others. Remove the empty records from the file.",
+           call. = FALSE)
+    }
     # A GeoPackage stores a missing CRS as "Undefined geographic SRS" (lon/lat
     # on an unknown datum), so that counts as no CRS too.
     crsName <- terra::crs(v, describe = TRUE)$name
