@@ -104,6 +104,11 @@ featuresAtYear <- function(x, year) {
 #'   the other types separately, so fire zones keep their full area and may
 #'   overlap human zones; [unitMetrics()] takes the union.
 #'
+#' The call stops when every observed feature of an inventory has an observed
+#' removal (`yearOff`) at or before `year`. The total would be 0 or come from
+#' other sources alone, which reads as recovery; the usual cause is an adapter
+#' that takes a record date for an end year.
+#'
 #' Buffers are planar in `ESRI:102002` and approximate each quarter circle
 #' with `quadsegs` segments. The default of 30 keeps the area of a round
 #' buffer within about 0.05% of the true circle (10, terra's default, is
@@ -230,6 +235,7 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
                     fireTreatment = fw$fireTreatment,
                     allowProvisionalFire = allowProvisionalFire)
   }
+  checkObservedEnds(x$attr, year, sources, fail)
   r <- sampleZoi(resolveZoiRules(framework, variant, rules, frameworks), seed)
   groupOf <- function(type) types$metricGroup[match(type, types$type)]
   # A type closed by definition (inUse FALSE) reads inactive or recovered, so a
@@ -547,4 +553,26 @@ emptyInfluence <- function() {
   terra::values(v) <- data.frame(type = character(0), priority = numeric(0),
                                  zoiUsedM = numeric(0), area_m2 = numeric(0))
   v
+}
+
+# Stops when every observed feature of an inventory ends (yearOff) by `year`.
+# Checked per inventory, so that another source that stays does not hide it.
+checkObservedEnds <- function(a, year, sources, fail) {
+  a <- a[a$origin %in% "observed"]
+  if (!nrow(a)) return(invisible(TRUE))
+  inventory <- rep(NA_character_, nrow(a))
+  if (!is.null(sources)) {
+    si <- sourceInventories(sources)
+    inventory <- si$inventory[match(a$source, si$sourceKey)]
+  }
+  inventory[is.na(inventory)] <- "(no source)"
+  ended <- tapply(!is.na(a$yearOff) & a$yearOff <= year, inventory, all)
+  if (any(ended)) {
+    gone <- names(ended)[ended]
+    fail("every observed feature of inventory ", idList(gone), " ends (yearOff) by ", year,
+         " (", sum(inventory %in% gone), " features, last yearOff ",
+         max(a$yearOff[inventory %in% gone]), "), so it would add nothing: check the end ",
+         "years its adapter gives. If the removals are real, leave its sources out of the run")
+  }
+  invisible(TRUE)
 }

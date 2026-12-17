@@ -250,3 +250,16 @@
     Appendix B's past-mine class and need corrections per record.
 * `adaptILC()` fills a missing (or 0) `LinearWidth_m` with twice the `half_width` of the
   same record, and stops on a line with neither whose type has no `defaultWidthM`.
+* Fixed: `adaptILC()` took `YearOffOrChanged` as the year every feature leaves the
+  landscape. On a `Current` ILC record it is the year of the inventory (2025), so an ILC
+  run for 2025 or later returned 0 km2 without an error.
+  * `Version` and `HistoricReason` are now required fields. Current records have no
+    `yearOff`.
+  * A retired record is read by its reason, in the new `retiredReasons` registry. A
+    `removal` (revegetation) ends in `YearOffOrChanged`. An `edit` (a duplicate removed, a
+    shape redrawn) is kept until Current records cover its site, and dropped if they do
+    from its start year on. If they never do, it ends in `YearOffOrChanged`. An unknown
+    reason stops the call. A message counts the records by outcome and reason.
+  * `coverShare` (0.9) and `coverDistM` (30 m) say when a site is covered.
+* `buildInfluence()` stops when every observed feature of an inventory ends by the report
+  year, instead of reporting 0 or the other sources alone.
