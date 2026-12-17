@@ -257,7 +257,10 @@ adaptILC <- function(lines = NULL, areas = NULL, maps = registry("typeMaps"),
 #' the layer's **vintage** (`coverageEnd` of the source in `sources`; a missing
 #' vintage stops the call), `sourceDate` is the raw `FIRE_YR_PD` period such as
 #' `"1985-1989"`, and `yearBasis` is `vintage`. A missing or unreadable period
-#' stops the call. Annual fire (layer 109) is [adaptECCCFireHistory()].
+#' stops the call. The first and last year of all the periods together must be
+#' the source's `coverageStart` and `coverageEnd`: another copy of the layer, of
+#' other years, stops the call instead of passing for the registered one. A
+#' single record may state a narrower period. Annual fire (layer 109) is [adaptECCCFireHistory()].
 #'
 #' @param lines,polys,fire Polygon or line `SpatVector`s (lines for `lines`,
 #'   polygons for `polys` and `fire`), or `NULL`; at least one is needed.
@@ -265,8 +268,8 @@ adaptILC <- function(lines = NULL, areas = NULL, maps = registry("typeMaps"),
 #' @param fireYearField The period field of `fire`: `"FIRE_YR_PD"` (the only
 #'   one this function takes; `NULL` is the same).
 #' @param maps A typeMaps registry; `Class` is mapped with the `eccc` family.
-#' @param sources A sources registry; `ecccFire40`'s `coverageEnd` is the
-#'   fire snapshot's vintage.
+#' @param sources A sources registry; `ecccFire40`'s `coverageStart` and
+#'   `coverageEnd` are the fire snapshot's period, `coverageEnd` its vintage.
 #' @param idField The field holding each feature's unique ID within its
 #'   layer; it becomes `sourceID`. Defaults to `"OBJECTID"`; to verify against
 #'   the live layers.
@@ -326,13 +329,17 @@ adaptECCC <- function(lines = NULL, polys = NULL, fire = NULL,
     vintage <- sourceCoverage(key, sources, "coverageEnd", caller)
     v <- checkLayer(fire, "polygons", c(idField, "FIRE_YR_PD"), caller)
     d <- terra::values(v)
-    if (nrow(d)) features <- adaptSnapshot(d, v, key, vintage, idField, caller, features)
+    if (nrow(d)) {
+      start <- sourceCoverage(key, sources, "coverageStart", caller)
+      features <- adaptSnapshot(d, v, key, start, vintage, idField, caller, features)
+    }
   }
   list(features = features, overrides = emptyOverrides())
 }
 
-# The fireSnapshot features of a non-empty layer-103 table.
-adaptSnapshot <- function(d, v, key, vintage, idField, caller, features) {
+# The fireSnapshot features of a non-empty layer-103 table, whose registered
+# period is `start` to `vintage`.
+adaptSnapshot <- function(d, v, key, start, vintage, idField, caller, features) {
   {
     checkIDs(d[[idField]], idField, paste0(caller, " (", key, ")"))
     id <- paste0(key, ":", d[[idField]])
@@ -354,6 +361,12 @@ adaptSnapshot <- function(d, v, key, vintage, idField, caller, features) {
     if (any(bad)) {
       stop(caller, ": FIRE_YR_PD must be <year> or <first>-<last> within ", b[1], " to ",
            b[2], ", not: ", idList(paste0(id[bad], " = ", raw[bad])), call. = FALSE)
+    }
+    if (min(first) != start || max(last) != vintage) {
+      stop(caller, ": the records of ", key, " state the period (FIRE_YR_PD) ", min(first),
+           " to ", max(last), ", but its row in the sources registry says ", start, " to ",
+           vintage, "; this is not the layer that the row describes. Check which years the ",
+           "layer holds, then correct the row or use the right copy", call. = FALSE)
     }
     attr <- data.table::data.table(
       featureID = id, type = "fireSnapshot", sourceType = raw, status = "active",
