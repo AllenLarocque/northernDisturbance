@@ -18,8 +18,12 @@
 #' The fire is kept as tiles: its zones cut along a 50 km grid, so that
 #' overlaying them costs little. The cuts change no area. In the zones of
 #' [buildInfluence()] the fire of a type is then its tiles in one shape, whose
-#' parts touch along the grid: dissolve it ([terra::aggregate()]) to draw it
-#' without those lines.
+#' parts touch along the grid. [unitMetrics()] is made for that. For anything else
+#' (a map, a perimeter, [terra::is.valid()]) dissolve it first with
+#' [terra::aggregate()].
+#'
+#' The check of the fires is strict: a shape that was stored again with its
+#' vertices in another order or direction counts as altered, and stops the call.
 #'
 #' The tiles are stored packed ([terra::wrap()]), so the object can be saved,
 #' cached and sent to other processes.
