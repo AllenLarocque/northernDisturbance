@@ -473,7 +473,7 @@ test_that("an ILC line with no LinearWidth_m takes twice its own half_width", {
                         "Unknown", "Fibre Optic Lines"),
     FCODE = c("COMM", "MINE_ACTIV", "MINE_PAST", NA, "COMM"), ZOI = NA_real_,
     Priority = NA_real_, LinearWidth_m = c(NA, NaN, 0, NA, 18), half_width = c(10, 10, 6, 10, 99),
-    YearOnLandscape = NA_integer_, YearOffOrChanged = NA_integer_,
+    YearOnLandscape = NA_integer_, YearOffOrChanged = 2025L,
     Version = "Current", HistoricReason = NA_character_)
   # 0 is no width either; a recorded width wins over half_width.
   expect_identical(adaptILC(v)$features$attr$widthM, c(20, 20, 12, 20, 18))

@@ -23,7 +23,7 @@ ilcL <- function(UID, on, off = 2025L, version = "Current", type = "Winter Road"
 }
 dup <- "Removing Duplicate Feature"
 quiet <- function(...) suppressMessages(adaptILC(...))
-# The UIDs on the landscape in a year.
+# The UIDs counted in a year.
 here <- function(out, year) {
   st <- statusAt(out$features, year)
   sub("^[^:]*:", "", st$featureID[st$present])
@@ -131,7 +131,8 @@ test_that("a layer with records but no Current one stops; an empty layer does no
 
 test_that("undated records are always present, counted per type; -999 is undated", {
   l <- ilcL(c("L1", "L2", "L3"), c(NA, NA, 2010L), type = c("Winter Road", "Trail", "Trail"))
-  expect_message(out <- adaptILC(l), "2 records with no YearOnLandscape.*Trail \\(1\\), Winter Road \\(1\\)")
+  expect_message(out <- adaptILC(l),
+                 "2 records with no YearOnLandscape.*Trail \\(1\\), Winter Road \\(1\\)")
   expect_identical(here(out, 1900L), c("L1", "L2"))
   a <- ilcA(c("A1", "A2", "A3"), c(-999L, 2010L, NA))
   msg <- paste(capture_messages(out <- adaptILC(areas = a)), collapse = "")
@@ -166,14 +167,90 @@ test_that("an inventory whose counted features are all gone still builds", {
   expect_identical(nrow(z), 0)
 })
 
-test_that("observedRates() refuses retired ILC records", {
-  v <- ilcA(c("A1", "A2"), c(2001L, 2011L), c(2010L, 2025L), c("Historic", "Current"),
-            type = "Mining-Active")
+test_that("the Current records of both layers state one inventory year", {
+  # One layer: two years, with the number of records of each.
+  a <- ilcA(c("A1", "A2", "A3"), c(2025L, 2025L, 2001L), c(2024L, 2025L, 2025L))
+  expect_error(adaptILC(areas = a), "more than one.*2024 \\(1 record\\), 2025 \\(2 records\\)")
+  # Two layers, each with its own year.
+  expect_error(adaptILC(ilcL("L1", 2001L, 2024L), ilcA("A1", 2001L)),
+               "more than one.*2024 \\(1 record\\), 2025 \\(1 record\\)")
+  # None, in one layer or in both: no maximum and no clock to fall back on.
+  for (blank in c(NA, -999L)) {
+    expect_error(adaptILC(areas = ilcA(c("A1", "A2"), 2001L, blank)), "none of the 2 Current")
+    expect_error(adaptILC(ilcL("L1", 2001L, blank), ilcA("A1", 2001L, blank)),
+                 "none of the 2 Current")
+  }
+  # The end of a retired record states nothing about the inventory.
+  expect_error(adaptILC(areas = ilcA(c("A1", "A2"), 2001L, c(2023L, NA),
+                                     c("Historic", "Current"))), "none of the 1 Current")
+  expect_identical(quiet(areas = ilcA(c("A1", "A2"), 2001L, c(2023L, 2025L),
+                                      c("Historic", "Current")))$features$attr$yearOff,
+                   c(2024L, NA))
+})
+
+test_that("the year of one layer holds for a blank one beside it", {
+  blank <- function(on) ilcA("A1", on, NA_integer_)
+  out <- adaptILC(ilcL("L1", 2001L), blank(2025L))
+  expect_identical(out$features$attr$yearOn, c(2001L, 2025L))
+  expect_error(adaptILC(ilcL("L1", 2001L), blank(2026L)),
+               "ilcAreas: YearOnLandscape.*1900 to 2025.*A1 = 2026")
+  # A blank record beside a dated one in the same layer is ignored too.
+  out <- adaptILC(areas = ilcA(c("A1", "A2"), 2001L, c(NA, 2025L)))
+  expect_identical(out$features$attr$yearOff, c(NA_integer_, NA_integer_))
+  # No record is retired after the inventory.
+  expect_error(adaptILC(areas = ilcA(c("A1", "A2"), 2001L, c(2026L, 2025L),
+                                     c("Historic", "Current"))), "YearOffOrChanged.*A1 = 2026")
+})
+
+# ILC areas, with mines of another inventory (onset 2015) unless `mine` is FALSE.
+rateFeats <- function(areas, mine = TRUE) {
+  x <- quiet(areas = areas)$features
+  if (!mine) return(x)
+  g <- terra::vect(ilcSq(20000), crs = "ESRI:102002")
+  g$featureID <- "ecccHumanPolys:1"
+  addFeatures(x, data.frame(featureID = "ecccHumanPolys:1", type = "mineActive",
+                            status = "active", yearOn = 2015L, yearBasis = "onset",
+                            origin = "observed", source = "ecccHumanPolys"), g)
+}
+ilcRates <- function(x, years = c(2009, 2019)) {
   sa <- terra::vect("POLYGON ((-1e5 -1e5, 1e5 -1e5, 1e5 1e5, -1e5 1e5, -1e5 -1e5))",
                     crs = "ESRI:102002")
-  rates <- function(x) observedRates(x, sa, c(2005, 2020), maps = registry("generatorMaps"),
-                                     types = registry("disturbanceTypes"), maxMissingShare = 1)
-  x <- quiet(areas = v)$features
-  expect_error(rates(x), "observedRates: 1 retired ILC records.*ilcAreas:A1")
-  expect_s3_class(rates(queryFeatures(x, featureID = "ilcAreas:A2")), "data.table")
+  observedRates(x, sa, years, maps = registry("generatorMaps"),
+                types = registry("disturbanceTypes"), maxMissingShare = 1)
+}
+
+test_that("retired ILC records that cannot change a rate do not block another inventory", {
+  retired <- function(type, on, off) {
+    ilcA(c("A1", "A2"), c(on, 2001L), c(off, 2025L), c("Historic", "Current"), type = type)
+  }
+  mine <- function(x) x[x$nNewSites > 0]
+  # A camp (no generator class), retired before or in the period.
+  for (off in c(1999L, 2015L)) {
+    r <- mine(ilcRates(rateFeats(retired("Camp", 1990L, off))))
+    expect_identical(r$nNewSites, 1L)
+    expect_equal(r$addedKm2PerYear, 0.1, tolerance = 1e-9)
+  }
+  # A mine of the same class, wholly before the period. Its first year absent
+  # (2009) is the last year before it.
+  for (off in c(1999L, 2008L)) {
+    r <- mine(ilcRates(rateFeats(retired("Mining-Active", 1990L, off))))
+    expect_equal(r$addedKm2PerYear, 0.1, tolerance = 1e-9)
+    expect_equal(r$departedKm2, 0)
+  }
+})
+
+test_that("observedRates() refuses retired ILC records that start or end in the period", {
+  v <- function(on, off) ilcA(c("A1", "A2"), c(on, 2001L), c(off, 2025L),
+                              c("Historic", "Current"), type = "Mining-Active")
+  # It ends in the period, starts in it, or both; alone or beside another inventory.
+  for (y in list(c(1990L, 2009L), c(1990L, 2018L), c(2010L, 2023L), c(2012L, 2015L))) {
+    err <- tryCatch(ilcRates(rateFeats(v(y[1], y[2]))), error = conditionMessage)
+    expect_match(err, "class .*1 ILC record.*ilcAreas:A1")
+    expect_no_match(err, "ilcAreas:A2")
+    # It claims nothing about the land, and says what to do with old output.
+    expect_match(err, "not known to be a change on the land")
+    expect_match(err, "cannot tell Current from Historic.*run adaptILC\\(\\) again")
+    expect_no_match(err, "replaced|corrected")
+  }
+  expect_error(ilcRates(rateFeats(v(2012L, 2015L), mine = FALSE)), "ILC record")
 })

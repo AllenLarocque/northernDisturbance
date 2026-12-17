@@ -185,10 +185,13 @@ checkAccounting <- function(accounting, caller) {
 #' historical calibration. A plan that never became active is not a candidate
 #' and its removal is not a departure.
 #'
-#' Retired ILC records ([adaptILC()]) stop the call: they are versions of a
-#' database record, so their ends are not departures and their successors are not
-#' new sites. Taking only them out does not repair the rate, because a Current
-#' record often starts when its last version did, not when the site began.
+#' A retired ILC record ([adaptILC()]) that starts or ends in the period stops the
+#' call if its type has a class in `maps`: GNWT retired it, and why is not known to
+#' be a change on the land, so its end may be no departure. Others are left alone.
+#' Taking these records out does not repair the rate, because a Current record on
+#' the same site often starts only when the retired one ends. Features saved from an
+#' older [adaptILC()] have an end year on Current records too and may stop the call:
+#' adapt the layers again.
 #'
 #' Connecting classes (roads) have no rate: `disturbanceRate`,
 #' `addedKm2PerYear` and `meanSiteKm2` are `NA`; `nNewSites`, `missingYearShare`
@@ -238,12 +241,6 @@ observedRates <- function(x, studyArea, years, accounting = c("footprint", "buff
          "(see accountedArea())")
   }
   x <- upgradeFeatures(x)
-  versions <- x$attr$source %in% versionedSources & !is.na(x$attr$yearOff)
-  if (any(versions)) {
-    fail(sum(versions), " retired ILC records: each is a version the inventory replaced or ",
-         "corrected, so its end is not a departure and the version after it is not a new site. ",
-         "Leave the ILC out of rates. Features: ", idList(x$attr$featureID[versions]))
-  }
   if (!terra::same.crs(studyArea, featureCRS)) studyArea <- terra::project(studyArea, featureCRS)
   saKm2 <- sum(rowAreaM2(terra::aggregate(studyArea))) / 1e6
   nYears <- y2 - y1
@@ -272,12 +269,25 @@ observedRates <- function(x, studyArea, years, accounting = c("footprint", "buff
   # Never activated: loaded as a plan and with no entry year (even if a later
   # transition cancelled it). Not an onset, not missing, not a departure.
   planned <- a$status %in% c("proposed", "authorized") & is.na(entry)
+  # ILC records with an end year, that start or end in the period.
+  inPeriod <- function(y) !is.na(y) & y > y1 & y <= y2
+  versions <- a$source %in% versionedSources & !is.na(a$yearOff) &
+    (inPeriod(entry) | inPeriod(remYear))
   onsetBasis <- !a$origin %in% "observed" | a$yearBasis %in% "onset"
 
   rows <- lapply(unique(cls), function(k) {
     row1 <- maps[match(k, cls), ]
     geom <- row1$geometry
     inClass <- which(!is.na(m) & cls[m] == k)
+    ended <- inClass[versions[inClass]]
+    if (length(ended)) {
+      fail("class ", k, ": ", length(ended), " ILC record", if (length(ended) > 1L) "s",
+           " with an end year start or end in the period. GNWT retired them, and why is not ",
+           "known to be a change on the land, so a start or end may be no new site or ",
+           "departure. Features from an older adaptILC() have an end year on Current records ",
+           "too: this check cannot tell Current from Historic in them, so run adaptILC() again ",
+           "on the layers. Features: ", idList(a$featureID[ended]))
+    }
     candidate <- inClass[!planned[inClass] & (is.na(entry[inClass]) |
                                                 (entry[inClass] > y1 & entry[inClass] <= y2))]
     counted <- candidate[!is.na(entry[candidate]) & onsetBasis[candidate]]

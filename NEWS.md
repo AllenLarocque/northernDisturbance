@@ -251,14 +251,18 @@
 * `adaptILC()` fills a missing (or 0) `LinearWidth_m` with twice the `half_width` of the
   same record, and stops on a line with neither whose type has no `defaultWidthM`.
 * Fixed: `adaptILC()` took `YearOffOrChanged` as the first year every feature is absent.
-  On a `Current` ILC record it is 2025, the year of the last edits, so an ILC run for 2025
-  or later returned 0 km2 without an error.
+  It is 2025 on every `Current` ILC record, so an ILC run for 2025 or later returned 0 km2
+  without an error. Adapt saved ILC features again from their layers.
   * `Version` is now a required field. A Current record has no `yearOff`. A `Historic`
-    (retired) record is present up to `YearOffOrChanged`, that year included (before, it
-    was absent in it). Nothing is dropped, whatever the `HistoricReason`.
+    (retired) record is counted from `YearOnLandscape` to `YearOffOrChanged`, both
+    included (before, not in its last year). Nothing is dropped, whatever the
+    `HistoricReason`.
   * This reading of the fields is inferred from the data; GNWT defines neither.
   * The call stops on an unknown `Version`, a layer with no Current record, a Historic
     record with no `YearOffOrChanged`, and a `YearOnLandscape` outside 1900 to the
-    inventory year. -999 is undated. Messages count retired and undated records.
-* `observedRates()` refuses retired ILC records: they are database versions, so their ends
-  are not departures from the landscape.
+    inventory year. That year is the one `YearOffOrChanged` the Current records of both
+    layers state; none or several stops the call. -999 is undated. Messages count retired
+    and undated records.
+* `observedRates()` stops on a retired ILC record that starts or ends in the period and
+  whose type has a generator class: why GNWT retired it is not known to be a change on
+  the land, so its end may be no departure.
