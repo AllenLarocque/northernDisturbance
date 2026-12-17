@@ -153,7 +153,8 @@ test_that("adaptILC adapts lines and areas", {
                                        "ilcAreas:A1", "ilcAreas:A2"))
   expect_identical(f$attr$type, c("trail", "communication", "camp", "airstrip"))
   expect_identical(f$attr$yearOn, c(2001L, 1990L, 2010L, NA))
-  expect_identical(f$attr$yearOff, c(NA, 2015L, NA, NA))
+  # 2015 is the last year of the retired line; yearOff is the first year absent.
+  expect_identical(f$attr$yearOff, c(NA, 2016L, NA, NA))
   expect_identical(f$attr$widthM, c(2, 60, NA, NA))
   expect_identical(f$attr$areaHa, c(NA, NA, 1.5, 3))
   expect_true(all(f$attr$status == "active"))

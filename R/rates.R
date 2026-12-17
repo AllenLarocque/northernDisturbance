@@ -185,6 +185,11 @@ checkAccounting <- function(accounting, caller) {
 #' historical calibration. A plan that never became active is not a candidate
 #' and its removal is not a departure.
 #'
+#' Retired ILC records ([adaptILC()]) stop the call: they are versions of a
+#' database record, so their ends are not departures and their successors are not
+#' new sites. Taking only them out does not repair the rate, because a Current
+#' record often starts when its last version did, not when the site began.
+#'
 #' Connecting classes (roads) have no rate: `disturbanceRate`,
 #' `addedKm2PerYear` and `meanSiteKm2` are `NA`; `nNewSites`, `missingYearShare`
 #' and `note` are still reported. `nNewSites` and `meanSiteKm2` (mean raw
@@ -233,6 +238,12 @@ observedRates <- function(x, studyArea, years, accounting = c("footprint", "buff
          "(see accountedArea())")
   }
   x <- upgradeFeatures(x)
+  versions <- x$attr$source %in% versionedSources & !is.na(x$attr$yearOff)
+  if (any(versions)) {
+    fail(sum(versions), " retired ILC records: each is a version the inventory replaced or ",
+         "corrected, so its end is not a departure and the version after it is not a new site. ",
+         "Leave the ILC out of rates. Features: ", idList(x$attr$featureID[versions]))
+  }
   if (!terra::same.crs(studyArea, featureCRS)) studyArea <- terra::project(studyArea, featureCRS)
   saKm2 <- sum(rowAreaM2(terra::aggregate(studyArea))) / 1e6
   nYears <- y2 - y1

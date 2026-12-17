@@ -14,7 +14,6 @@ registryKeys <- function() {
     herds = "herd",
     sources = "sourceKey",
     typeMaps = c("sourceFamily", "sourceType"),
-    retiredReasons = c("sourceFamily", "reason"),
     disturbanceTypes = "type",
     zoiRules = c("type", "framework", "variant"),
     frameworks = c("framework", "variant"),
@@ -75,10 +74,6 @@ registryColumns <- function(name) {
     # the label's type (see adaptILC()).
     typeMaps = c(sourceFamily = chr, sourceType = chr, type = chr,
                  defersToCodeClass = chr),
-    # Why a source retired a record, and what that says about the land. effect:
-    # `removal`, the feature left the landscape; `edit`, only the database
-    # changed. reason `(none)`: a retired record with no reason (see adaptILC()).
-    retiredReasons = c(sourceFamily = chr, reason = chr, effect = chr),
     # metricGroup: how the type counts in percent metrics and the fire window,
     # `human` or `fire` (see metricGroupLevels()); independent of `class`.
     # recoveryRule: see parseRecoveryRule(). inUse: FALSE for a type closed by
@@ -278,8 +273,7 @@ keyString <- function(dt, keys) {
 #'   `checksum` that is not a 64-digit hexadecimal SHA-256 or an `accessed`
 #'   that is not a date written `YYYY-MM-DD` (both may be `NA`), for
 #'   `typeMaps`, a `defersToCodeClass` that is not a class of the shipped
-#'   disturbanceTypes registry, for `retiredReasons`, an `effect` other than
-#'   `removal` and `edit`, and, for `zoiRules`, a
+#'   disturbanceTypes registry, and, for `zoiRules`, a
 #'   negative `zoiM`, `zoiMaxM < zoiM`, or a `countsStatus` entry
 #'   (pipe-separated) that is empty or not in [statusLevels()] (`none`, the
 #'   type never counts, is allowed only as the whole value), and, for
@@ -426,13 +420,6 @@ validateRegistry <- function(name, dt, unitSets = NULL, .partial = FALSE) {
     if (any(bad)) {
       fail("defersToCodeClass is not a disturbanceTypes class: ",
            idList(paste0(key[bad], " = ", dt$defersToCodeClass[bad])))
-    }
-  }
-  if (name == "retiredReasons") {
-    bad <- !dt$effect %in% c("removal", "edit")
-    if (any(bad)) {
-      fail("effect must be removal or edit: ",
-           idList(paste0(key[bad], " = ", dt$effect[bad])))
     }
   }
   if (name == "disturbanceTypes") {

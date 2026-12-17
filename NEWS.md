@@ -250,16 +250,15 @@
     Appendix B's past-mine class and need corrections per record.
 * `adaptILC()` fills a missing (or 0) `LinearWidth_m` with twice the `half_width` of the
   same record, and stops on a line with neither whose type has no `defaultWidthM`.
-* Fixed: `adaptILC()` took `YearOffOrChanged` as the year every feature leaves the
-  landscape. On a `Current` ILC record it is the year of the inventory (2025), so an ILC
-  run for 2025 or later returned 0 km2 without an error.
-  * `Version` and `HistoricReason` are now required fields. Current records have no
-    `yearOff`.
-  * A retired record is read by its reason, in the new `retiredReasons` registry. A
-    `removal` (revegetation) ends in `YearOffOrChanged`. An `edit` (a duplicate removed, a
-    shape redrawn) is kept until Current records cover its site, and dropped if they do
-    from its start year on. If they never do, it ends in `YearOffOrChanged`. An unknown
-    reason stops the call. A message counts the records by outcome and reason.
-  * `coverShare` (0.9) and `coverDistM` (30 m) say when a site is covered.
-* `buildInfluence()` stops when every observed feature of an inventory ends by the report
-  year, instead of reporting 0 or the other sources alone.
+* Fixed: `adaptILC()` took `YearOffOrChanged` as the first year every feature is absent.
+  On a `Current` ILC record it is 2025, the year of the last edits, so an ILC run for 2025
+  or later returned 0 km2 without an error.
+  * `Version` is now a required field. A Current record has no `yearOff`. A `Historic`
+    (retired) record is present up to `YearOffOrChanged`, that year included (before, it
+    was absent in it). Nothing is dropped, whatever the `HistoricReason`.
+  * This reading of the fields is inferred from the data; GNWT defines neither.
+  * The call stops on an unknown `Version`, a layer with no Current record, a Historic
+    record with no `YearOffOrChanged`, and a `YearOnLandscape` outside 1900 to the
+    inventory year. -999 is undated. Messages count retired and undated records.
+* `observedRates()` refuses retired ILC records: they are database versions, so their ends
+  are not departures from the landscape.

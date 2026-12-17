@@ -112,35 +112,39 @@ adaptCLDFFootprint <- function(v, maps = registry("typeMaps"),
 #' is missing or 0, twice the `half_width` GNWT gives the same line. With neither,
 #' `widthM` is `NA` if the type has a `defaultWidthM`, and the call stops if not.
 #'
-#' The ILC is versioned: `Version` is `Current`, or `Historic` for a retired
-#' record, whose `HistoricReason` says why it was retired. `YearOffOrChanged` is
-#' not always an end: on a Current record it is the year of the inventory. So
-#' `yearOff` is set as follows.
-#' * **Current**: `NA`, the feature is still there.
-#' * **Retired, `effect` `removal`** in `reasons` (revegetation):
-#'   `YearOffOrChanged`.
-#' * **Retired, `effect` `edit`** (a duplicate removed, a shape redrawn): the
-#'   record changed, not the land. It is kept until the first year in which
-#'   Current records cover its site. If they cover it from its own start year on,
-#'   it is dropped. If they never do, it ends in `YearOffOrChanged`.
+#' The ILC is versioned (`Version`): a `Current` record, or a `Historic` one that
+#' GNWT has retired. A record is on the landscape from `YearOnLandscape` to
+#' `YearOffOrChanged`, both included. So `yearOff`, the first year absent, is
+#' `YearOffOrChanged + 1` for a Historic record, whatever the reason it was
+#' retired, and `NA` for a Current one.
+#' * **Documented by GNWT:** only that the date fields serve to query the
+#'   disturbance of a period (the description of layers 213 and 214). No field
+#'   is defined there.
+#' * **Inferred from the data (read 2026-12-16):** `YearOffOrChanged` is not an
+#'   end on a Current record: it is 2025, the year the inventory was last edited,
+#'   on every one. On a Historic record it is read as the last year the record
+#'   describes: where Current records come to cover its site later, they do so
+#'   most often in the next year (115 of 250), as at the Diavik mine, 2001 to
+#'   2008 and then from 2009.
 #'
-#' The start year of the Current record is often the year after the edit, not the
-#' year the disturbance began, so dropping every retired record would lose the
-#' years before it. Current records cover a site when those on the landscape, of
-#' either layer and any type, together lie within `coverDistM` of at least
-#' `coverShare` of the retired record's length or area. The default is high on
-#' purpose: the Current outline of the Ekati mine covers 88-89 % of two retired
-#' ones from 2017, and the rest, which GNWT's 2019 footprint also has, only from
-#' 2024. Only the layers given are searched, so give both. A message counts the
-#' retired records by outcome and reason.
+#' The old and new versions of a disturbance may both be present in some years,
+#' and a site may have no version in others. A zone of influence is a union
+#' ([buildInfluence()]), so an overlap does not add area twice. Counts of
+#' features, sums over features and rates are **not** safe on ILC history: a
+#' retired record is a change to the database, not a departure from the land
+#' ([observedRates()] refuses them).
+#'
+#' A record with no `YearOnLandscape`, or -999, is undated: `yearOn` is `NA` and it
+#' is present in every year up to its end. That is an assumption, and a message
+#' gives the number per label.
 #'
 #' @param lines A line `SpatVector` with fields `UID`, `DisturbanceType`,
 #'   `FCODE`, `ZOI`, `Priority`, `LinearWidth_m`, `YearOnLandscape`,
-#'   `YearOffOrChanged`, `Version`, `HistoricReason`, or `NULL`. An optional
-#'   field `half_width` fills missing widths.
+#'   `YearOffOrChanged`, `Version`, or `NULL`. Optional fields: `half_width`
+#'   fills missing widths; `HistoricReason` is only counted in a message.
 #' @param areas A polygon `SpatVector` with fields `UID`, `DisturbanceType`,
-#'   `FootprintArea_Ha`, `YearOnLandscape`, `YearOffOrChanged`, `Version`,
-#'   `HistoricReason`, or `NULL`.
+#'   `FootprintArea_Ha`, `YearOnLandscape`, `YearOffOrChanged`, `Version`, or
+#'   `NULL`. `HistoricReason` is optional, as for `lines`.
 #' @param maps A typeMaps registry.
 #' @param sources A sources registry; the layer URL becomes the override
 #'   `source`.
@@ -148,12 +152,6 @@ adaptCLDFFootprint <- function(v, maps = registry("typeMaps"),
 #'   whether a type has a `defaultWidthM`.
 #' @param rules Resolved zone-of-influence rules (see [resolveZoiRules()]),
 #'   for the priority check.
-#' @param reasons A retiredReasons registry; its `ilc` rows give the `effect` of
-#'   each `HistoricReason`, and the row `(none)` that of a missing one.
-#' @param coverShare The share of a retired record, above 0 and at most 1, that
-#'   Current records must cover to replace it.
-#' @param coverDistM The distance in metres, above 0, within which a Current
-#'   record covers a retired one (the same feature is seldom redrawn exactly).
 #' @return A list of `features` and `overrides` as for
 #'   [adaptCLDFFootprint()]. Overrides (framework `bathurstCLDF`, variant
 #'   `plan`) carry the line `ZOI` where it is not `NA`. Their `priority` is
@@ -161,40 +159,30 @@ adaptCLDFFootprint <- function(v, maps = registry("typeMaps"),
 #'   priority comes from the feature's type rule instead, if the type counts
 #'   (a `countsStatus` `none` rule needs no priority).
 #'   Stops on missing fields, a missing or empty `UID`, an unknown `Version`, a
-#'   `HistoricReason` with no row in `reasons`, a retired record that ends in
-#'   `YearOffOrChanged` but has none, unmapped labels or codes, lines whose
-#'   `FCODE` and `DisturbanceType` give different types (naming their UIDs), lines with no width (see above), and features of a counting type with a zone of
+#'   layer that has records but no Current one, a Historic record with no
+#'   `YearOffOrChanged` (or one before its start), a `YearOnLandscape` outside
+#'   1900 to the inventory year (the latest `YearOffOrChanged` of the Current
+#'   records, else this year), unmapped labels or codes, lines whose `FCODE` and `DisturbanceType` give different types
+#'   (naming their UIDs), lines with no width (see above), and features of a counting type with a zone of
 #'   influence but no priority from either their override or their type's rule.
 #' @export
 adaptILC <- function(lines = NULL, areas = NULL, maps = registry("typeMaps"),
                      sources = registry("sources"),
                      types = registry("disturbanceTypes"),
-                     rules = resolveZoiRules("bathurstCLDF", "plan"),
-                     reasons = registry("retiredReasons"), coverShare = 0.9,
-                     coverDistM = 30) {
+                     rules = resolveZoiRules("bathurstCLDF", "plan")) {
   if (is.null(lines) && is.null(areas)) {
     stop("adaptILC: give at least one of lines and areas", call. = FALSE)
   }
-  versioned <- c("YearOnLandscape", "YearOffOrChanged", "Version", "HistoricReason")
-  layers <- list()
-  if (!is.null(lines)) {
-    layers$lines <- checkLayer(lines, "lines", c("UID", "DisturbanceType", "FCODE", "ZOI",
-                                                 "Priority", "LinearWidth_m", versioned),
-                               "adaptILC")
-    checkIDs(layers$lines$UID, "UID", "adaptILC (lines)")
-  }
-  if (!is.null(areas)) {
-    layers$areas <- checkLayer(areas, "polygons", c("UID", "DisturbanceType",
-                                                    "FootprintArea_Ha", versioned), "adaptILC")
-    checkIDs(layers$areas$UID, "UID", "adaptILC (areas)")
-  }
-  records <- ilcRecords(layers, reasons, coverShare, coverDistM)
   features <- newFeatures()
   overrides <- emptyOverrides()
-  # A layer may have no record left: none given, or every one dropped.
-  if (NROW(records$lines$v)) {
-    lines <- records$lines$v
+  if (!is.null(lines)) {
+    lines <- checkLayer(lines, "lines", c("UID", "DisturbanceType", "FCODE", "ZOI",
+                                          "Priority", "LinearWidth_m", "YearOnLandscape",
+                                          "YearOffOrChanged", "Version"), "adaptILC")
+  }
+  if (NROW(lines)) {
     d <- terra::values(lines)
+    checkIDs(d$UID, "UID", "adaptILC (lines)")
     type <- mapSourceTypes(d$DisturbanceType, "ilc", maps)
     code <- as.character(d$FCODE)
     coded <- !is.na(code) & nzchar(code)
@@ -211,7 +199,7 @@ adaptILC <- function(lines = NULL, areas = NULL, maps = registry("typeMaps"),
                          type[bad], ")")), call. = FALSE)
     }
     id <- paste0("ilcLines:", d$UID)
-    attr <- ilcAttr(d, id, type, "ilcLines", records$lines$yearOff)
+    attr <- ilcAttr(d, id, type, "ilcLines")
     data.table::set(attr, j = "widthM", value = ilcLineWidth(d, type, types))
     features <- addAdapted(attr, lines, id, features)
     has <- !is.na(d$ZOI)
@@ -224,12 +212,17 @@ adaptILC <- function(lines = NULL, areas = NULL, maps = registry("typeMaps"),
                            "from the type's zoiRules row, if it has one"), sum(has))
     )
   }
-  if (NROW(records$areas$v)) {
-    areas <- records$areas$v
+  if (!is.null(areas)) {
+    areas <- checkLayer(areas, "polygons", c("UID", "DisturbanceType",
+                                             "FootprintArea_Ha", "YearOnLandscape",
+                                             "YearOffOrChanged", "Version"), "adaptILC")
+  }
+  if (NROW(areas)) {
     d <- terra::values(areas)
+    checkIDs(d$UID, "UID", "adaptILC (areas)")
     type <- mapSourceTypes(d$DisturbanceType, "ilc", maps)
     id <- paste0("ilcAreas:", d$UID)
-    attr <- ilcAttr(d, id, type, "ilcAreas", records$areas$yearOff)
+    attr <- ilcAttr(d, id, type, "ilcAreas")
     data.table::set(attr, j = "areaHa", value = as.double(d$FootprintArea_Ha))
     features <- addAdapted(attr, areas, id, features)
   }
@@ -511,20 +504,10 @@ checkLayer <- function(v, geom, fields, caller) {
   v
 }
 
-# Whole-number years as integer; stops on fractional values. With `bounds`
-# (c(lower, upper)) and `ids`, a blank value (NA, or empty text) is NA and any
-# other value that is not a whole year within the bounds stops the call,
-# naming the IDs and the values.
-asYear <- function(x, field, caller = "adaptILC", ids = NULL, bounds = NULL) {
-  if (is.null(bounds)) {
-    x <- as.double(x)
-    bad <- !is.na(x) & x != round(x)
-    if (any(bad)) {
-      stop(caller, ": ", field, " must hold whole years: ", idList(x[bad]), call. = FALSE)
-    }
-    return(as.integer(x))
-  }
-  if (is.null(ids)) ids <- seq_along(x)
+# Whole-number years as integer. A blank value (NA, or empty text) is NA; any
+# other value that is not a whole year within `bounds` (c(lower, upper)) stops
+# the call, naming the `ids` and the values.
+asYear <- function(x, field, caller, ids, bounds) {
   txt <- trimws(as.character(x))
   blank <- is.na(x) | is.na(txt) | !nzchar(txt)
   num <- suppressWarnings(as.double(txt))
@@ -537,7 +520,7 @@ asYear <- function(x, field, caller = "adaptILC", ids = NULL, bounds = NULL) {
   as.integer(num)
 }
 
-# The years an ECCC date field may hold: 1900 to the current year.
+# The years a source's date field may hold: 1900 to the current year.
 yearBounds <- function() c(1900L, as.integer(format(Sys.Date(), "%Y")))
 
 # The year of each row from the first of `fields` that is not blank there; a
@@ -578,142 +561,65 @@ ilcLineWidth <- function(d, type, types) {
   width
 }
 
-# The records of the ILC layers (a named list of checked SpatVectors) that are
-# features, and the year each leaves the landscape: per layer, `v` (the rows
-# kept) and `yearOff`. The rules are in the adaptILC() documentation.
-ilcRecords <- function(layers, reasons, coverShare, coverDistM) {
-  fail <- function(...) stop("adaptILC: ", ..., call. = FALSE)
-  number <- function(x) is.numeric(x) && length(x) == 1L && is.finite(x) && x > 0
-  if (!number(coverShare) || coverShare > 1) {
-    fail("coverShare must be a single number above 0 and at most 1")
+# The sources whose retired records are database versions, not departures.
+versionedSources <- c("ilcLines", "ilcAreas")
+
+# The first year present (`on`, NA for an undated record) and the first year
+# absent (`off`) of the rows of an ILC layer. The reading of the date fields is
+# in the adaptILC() documentation.
+ilcYears <- function(d, key) {
+  caller <- paste0("adaptILC: ", key)
+  fail <- function(...) stop(caller, ": ", ..., call. = FALSE)
+  retired <- d$Version %in% "Historic"
+  bad <- !retired & !d$Version %in% "Current"
+  if (any(bad)) {
+    fail("Version must be Current or Historic, not: ",
+         idList(paste0(d$UID[bad], " = ", d$Version[bad])))
   }
-  if (!number(coverDistM)) fail("coverDistM must be a single number of metres above 0")
-  validateRegistry("retiredReasons", reasons)
-  inFamily <- reasons$sourceFamily == "ilc"
-  known <- reasons$reason[inFamily]
-  effects <- reasons$effect[inFamily]
-  rec <- lapply(layers, function(v) {
-    d <- terra::values(v)
-    version <- as.character(d$Version)
-    bad <- !version %in% c("Current", "Historic")
-    if (any(bad)) {
-      fail("Version must be Current or Historic, not: ",
-           idList(paste0(d$UID[bad], " = ", version[bad])))
-    }
-    reason <- trimws(as.character(d$HistoricReason))
-    reason[is.na(reason) | !nzchar(reason)] <- "(none)"
-    retired <- version == "Historic"
-    bad <- retired & !reason %in% known
-    if (any(bad)) {
-      fail("HistoricReason with no retiredReasons row (sourceFamily ilc): ",
-           idList(quoteLabels(unique(reason[bad]))), " (UIDs ", idList(d$UID[bad]),
-           "); add a row that says whether it is a removal or an edit")
-    }
-    data.table::data.table(
-      UID = as.character(d$UID), retired = retired, reason = reason,
-      effect = ifelse(retired, effects[match(reason, known)], NA_character_),
-      on = asYear(d$YearOnLandscape, "YearOnLandscape"),
-      off = asYear(d$YearOffOrChanged, "YearOffOrChanged"))
-  })
-  current <- Map(function(v, r) v[!r$retired], layers, rec)
-  currentOn <- lapply(rec, function(r) r$on[!r$retired])
-  # An undated record is on the landscape in every year.
-  always <- function(y) ifelse(is.na(y), -Inf, y)
-  outcome <- list()
-  for (k in names(rec)) {
-    r <- rec[[k]]
-    isEdit <- r$effect %in% "edit"
-    covered <- rep(Inf, nrow(r))
-    covered[isEdit] <- coveredFrom(layers[[k]][isEdit], current, lapply(currentOn, always),
-                                   coverShare, coverDistM)
-    what <- rep(NA_character_, nrow(r))
-    what[r$effect %in% "removal"] <- "removed"
-    what[isEdit] <- "uncovered"
-    what[isEdit & is.finite(covered)] <- "untilCovered"
-    what[isEdit & covered <= always(r$on)] <- "dropped"
-    yearOff <- rep(NA_integer_, nrow(r))
-    ends <- what %in% c("removed", "uncovered")
-    if (anyNA(r$off[ends])) {
-      fail("retired records that end in YearOffOrChanged but have none: ",
-           idList(r$UID[ends & is.na(r$off)]))
-    }
-    yearOff[ends] <- r$off[ends]
-    later <- what %in% "untilCovered"
-    yearOff[later] <- as.integer(covered[later])
-    keep <- !what %in% "dropped"
-    outcome[[k]] <- data.table::data.table(what = what, reason = r$reason)[r$retired]
-    rec[[k]] <- list(v = layers[[k]][keep], yearOff = yearOff[keep])
+  if (all(retired)) {
+    fail("no Current record among ", nrow(d), ", so the layer would end with its ",
+         "retired records: check that it was fetched whole")
   }
-  ilcRetiredMessage(data.table::rbindlist(outcome))
-  rec
+  sentinel <- function(x) trimws(as.character(x)) %in% "-999"
+  last <- d$YearOffOrChanged
+  last[sentinel(last)] <- NA
+  last <- asYear(last, "YearOffOrChanged", caller, d$UID, yearBounds())
+  inventory <- if (all(is.na(last[!retired]))) yearBounds()[2] else max(last[!retired], na.rm = TRUE)
+  on <- d$YearOnLandscape
+  minus <- sentinel(on)
+  on[minus] <- NA
+  on <- asYear(on, "YearOnLandscape", caller, d$UID, c(yearBounds()[1], inventory))
+  bad <- retired & (is.na(last) | (!is.na(on) & last < on))
+  if (any(bad)) {
+    fail("Historic records need a YearOffOrChanged not before YearOnLandscape: ",
+         idList(d$UID[bad]))
+  }
+  perLabel <- function(x) {
+    n <- table(x)
+    paste0(names(n), " (", n, ")", collapse = ", ")
+  }
+  if (any(retired)) {
+    reason <- if (is.null(d$HistoricReason)) NA else trimws(as.character(d$HistoricReason))
+    reason <- rep_len(reason, nrow(d))[retired]
+    reason[is.na(reason) | !nzchar(reason)] <- "no reason given"
+    message(caller, ": ", sum(retired), " retired (Historic) records, present up ",
+            "to YearOffOrChanged, by reason: ", perLabel(reason))
+  }
+  if (anyNA(on)) {
+    message(caller, ": ", sum(is.na(on)), " records with no YearOnLandscape, ",
+            "taken as present in every year before their end, by label: ",
+            perLabel(d$DisturbanceType[is.na(on)]),
+            if (any(minus)) paste0("; of these, -999 in UIDs ", idList(d$UID[minus])))
+  }
+  list(on = on, off = ifelse(retired, last + 1L, NA_integer_))
 }
 
-# Says what became of the retired records: one line per outcome, with the number
-# per reason. Silent when there are none.
-ilcRetiredMessage <- function(x) {
-  if (!nrow(x)) return(invisible())
-  lines <- c(
-    dropped = "dropped %d, Current records cover their site from their start: ",
-    untilCovered = "kept %d until Current records cover their site: ",
-    uncovered = "kept %d until YearOffOrChanged, Current records never cover their site: ",
-    removed = "kept %d until YearOffOrChanged, removed from the landscape: ")
-  said <- vapply(intersect(names(lines), x$what), function(w) {
-    n <- table(x$reason[x$what == w])
-    paste0("  ", sprintf(lines[[w]], sum(n)), paste0(names(n), " (", n, ")", collapse = ", "))
-  }, "")
-  message("adaptILC: ", nrow(x), " retired (Historic) records\n", paste(said, collapse = "\n"))
-}
-
-# For each feature of `x` (lines or polygons), the first year in which the
-# features of `current` (a list of SpatVectors, with their start years in
-# `years`; -Inf is always) that have started lie within `distM` of at least
-# `share` of its length or area. Inf if they never do.
-coveredFrom <- function(x, current, years, share, distM) {
-  out <- rep(Inf, nrow(x))
-  if (!nrow(x)) return(out)
-  isLine <- terra::geomtype(x) == "lines"
-  # Invalid outlines (the live layer has some) are repaired for this test only.
-  if (!isLine) x <- terra::makeValid(x)
-  size <- function(v) {
-    if (!nrow(v)) return(0)
-    sum(if (isLine) terra::perim(v) else terra::expanse(v, unit = "m", transform = FALSE))
-  }
-  near <- terra::buffer(x, distM)
-  zones <- list()
-  from <- numeric(0)
-  for (k in seq_along(current)) {
-    hit <- if (nrow(current[[k]])) {
-      which(terra::is.related(current[[k]], near, "intersects"))
-    } else integer(0)
-    if (!length(hit)) next
-    zones <- c(zones, list(terra::buffer(current[[k]][hit][, 0], distM)))
-    from <- c(from, years[[k]][hit])
-  }
-  if (!length(zones)) return(out)
-  zones <- do.call(rbind, zones)
-  for (i in seq_len(nrow(x))) {
-    hit <- which(terra::is.related(zones, x[i], "intersects"))
-    # The last digits of an intersection are not exact; coverShare may be 1.
-    enough <- share * size(x[i]) * (1 - 1e-9)
-    for (y in sort(unique(from[hit]))) {
-      started <- terra::aggregate(zones[hit[from[hit] <= y]])
-      # terra warns when the two only touch; that is a share of 0.
-      covered <- suppressWarnings(terra::intersect(x[i][, 0], started[, 0]))
-      if (size(covered) >= enough) {
-        out[i] <- y
-        break
-      }
-    }
-  }
-  out
-}
-
-# Attribute rows shared by ILC lines and areas; `yearOff` from ilcRecords().
-ilcAttr <- function(d, id, type, key, yearOff) {
+# Attribute rows shared by ILC lines and areas.
+ilcAttr <- function(d, id, type, key) {
+  years <- ilcYears(d, key)
   data.table::data.table(
     featureID = id, type = type, sourceType = as.character(d$DisturbanceType),
-    status = "active", yearOn = asYear(d$YearOnLandscape, "YearOnLandscape"),
-    yearOff = yearOff,
+    status = "active", yearOn = years$on, yearOff = years$off,
     origin = "observed", source = key, sourceID = as.character(d$UID),
     jurisdiction = "NT"
   )
