@@ -29,7 +29,7 @@ polysFx <- function() {
   v$HDYR <- 1990L
   v
 }
-fireFx <- function(field = "FIRE_YR_PD", values = c("1985-1989", "2001")) {
+fireFx <- function(field = "FIRE_YR_PD", values = c("1985-1989", "2001-2024")) {
   v <- terra::vect(c(rect(0, 0, 10, 10), rect(20, 0, 30, 10)), crs = crs)
   v$OBJECTID <- c(5L, 6L)
   v[[field]] <- values
@@ -60,7 +60,7 @@ test_that("adaptECCC: layer 103 is a fireSnapshot at the vintage; layer 109 is a
   a <- adaptECCC(fire = fireFx(), maps = ecccMaps(), sources = s)$features$attr
   expect_true(all(a$type == "fireSnapshot" & a$status == "active"))
   expect_identical(a$yearOn, c(2024L, 2024L))
-  expect_identical(a$sourceDate[order(a$featureID)], c("1985-1989", "2001"))
+  expect_identical(a$sourceDate[order(a$featureID)], c("1985-1989", "2001-2024"))
   expect_true(all(a$source == "ecccFire40"))
   h <- adaptECCCFireHistory(fireFx("YEAR", c(1970, 2015)), s)$features$attr
   expect_identical(h$yearOn[order(h$featureID)], c(1970L, 2015L))

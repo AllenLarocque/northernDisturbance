@@ -272,3 +272,8 @@
   with a message giving their number and object IDs, and the count check is features read
   plus records left out against the server's count. A layer where no record has geometry
   stops.
+* Fire coverage: the sources registry gives 1985 to 2024 for the 40-year fire layer
+  (`ecccFire40`). `adaptECCC()` stops if the period that the layer's records state
+  (`FIRE_YR_PD`, all records together) differs from the registered one, so an older or newer
+  copy of the layer cannot pass for it. The yearly layer (`ecccFireHistory`) states no
+  coverage, so its cells stay empty.

@@ -161,9 +161,27 @@ test_that("checkFireInputs: snapshot only at its vintage (both directions error)
                "ecccFire40.*coverage")
 })
 
-test_that("shipped fire coverage is what the live layers state (read 2026-12-17)", {
+test_that("adaptECCC: a snapshot whose records state another period than the registry stops", {
+  fire <- function(...) adaptECCC(fire = fireLayer("FIRE_YR_PD", c(...)), sources = registry("sources"))
+  # An older copy of layer 103: as a 2024 snapshot it would put 1981-1984 in and leave 2021-2024 out.
+  expect_error(fire("1981-2020"),
+               "ecccFire40.*FIRE_YR_PD.*1981 to 2020.*sources registry.*1985 to 2024")
+  expect_error(fire("1986-2025", "1990"), "1986 to 2025.*1985 to 2024")
+  expect_error(fire("1985-2023"), "1985 to 2023")
+  expect_error(fire("1984-2024"), "1984 to 2024")
+  # Records may state narrower periods when the layer as a whole agrees.
+  a <- fire("1985-1989", "2001", "1990-2024")$features$attr
+  expect_identical(a$yearOn, rep(2024L, 3))
+  # With no first year in the registry, what the records state cannot be confirmed.
+  s <- srcs()
+  s[sourceKey == "ecccFire40", coverageStart := NA_real_]
+  expect_error(adaptECCC(fire = fireLayer("FIRE_YR_PD", "1981-2024"), sources = s),
+               "ecccFire40 has no coverageStart")
+})
+
+test_that("the shipped fire coverage: 1985-2024 for the snapshot, none for the yearly layer", {
   s <- registry("sources")
-  # Layer 103: FIRE_YR_PD is 1985-2024 on every record.
+  # Read live 2026-12-17: FIRE_YR_PD is 1985-2024 on every record of layer 103.
   a <- adaptECCC(fire = fireLayer("FIRE_YR_PD", "1985-2024"), sources = s)$features
   expect_identical(a$attr$yearOn, 2024L)
   expect_no_error(chk(a, 2024L, selected = "ecccFire40", sources = s))
@@ -348,9 +366,9 @@ test_that("a snapshot vintage must be a real whole year", {
 })
 
 test_that("the raw fire period is stored as given", {
-  a <- adaptECCC(fire = fireLayer("FIRE_YR_PD", c(" 1985-1989 ", "2001")),
+  a <- adaptECCC(fire = fireLayer("FIRE_YR_PD", c(" 1985-1989 ", "2024")),
                  sources = srcs())$features$attr[order(featureID)]
-  expect_identical(a$sourceDate, c(" 1985-1989 ", "2001"))
+  expect_identical(a$sourceDate, c(" 1985-1989 ", "2024"))
 })
 
 test_that("a feature object from before yearBasis is upgraded at the entry points", {
@@ -393,9 +411,9 @@ test_that("an override cannot clear a shipped fire source out of the coverage ch
 })
 
 test_that("the snapshot sourceType stays trimmed while sourceDate is raw", {
-  a <- adaptECCC(fire = fireLayer("FIRE_YR_PD", " 1985-1989 "), sources = srcs())$features$attr
-  expect_identical(a$sourceType, "1985-1989")
-  expect_identical(a$sourceDate, " 1985-1989 ")
+  a <- adaptECCC(fire = fireLayer("FIRE_YR_PD", " 1985-2024 "), sources = srcs())$features$attr
+  expect_identical(a$sourceType, "1985-2024")
+  expect_identical(a$sourceDate, " 1985-2024 ")
 })
 
 test_that("checkFireInputs under separate does not touch the feature schema", {
