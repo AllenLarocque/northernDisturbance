@@ -176,7 +176,7 @@ test_that("adaptECCC: a snapshot whose records state another period than the reg
                "ecccFire40 has no coverageStart")
 })
 
-test_that("the shipped fire coverage: 1985-2024 for the snapshot, none for the yearly layer", {
+test_that("the shipped fire coverage: 1985-2024 for the snapshot, 1965-2024 for the yearly layer", {
   s <- registry("sources")
   # Read live 2026-12-17: FIRE_YR_PD is 1985-2024 on every record of layer 103.
   a <- adaptECCC(fire = fireLayer("FIRE_YR_PD", "1985-2024"), sources = s)$features
@@ -184,7 +184,21 @@ test_that("the shipped fire coverage: 1985-2024 for the snapshot, none for the y
   expect_no_error(chk(a, 2024L, selected = "ecccFire40", sources = s))
   expect_error(chk(a, 2024L, selected = "ecccFire40", sources = s, treatment = "merged:41"),
                "covers 1985 to 2024 but the fire window is 1984 to 2024.*misses 1984")
-  # Layer 109 states no coverage, so its check stops until the project lead decides.
+  # Layer 109 states no coverage: 1965-2024 is the project lead's assumption
+  # (2026-12-17). It covers the 40-year and the 41-year window of 2024 and of 2005,
+  # whose 41-year window starts in 1965; not those of 2004 or 2025.
+  f <- fireFeatures("ecccFireHistory", "fire", 2000L)
+  for (n in c("merged:40", "merged:41")) {
+    for (y in c(2005L, 2024L)) expect_no_error(chk(f, y, sources = s, treatment = n))
+    expect_error(chk(f, 2025L, sources = s, treatment = n), "coverage is 1965 to 2024")
+  }
+  expect_error(chk(f, 2004L, sources = s, treatment = "merged:41"),
+               "coverage is 1965 to 2024 but the fire window is 1964 to 2004")
+  expect_match(s[sourceKey == "ecccFireHistory"]$evidence, "Assumption")
+})
+
+test_that("checkFireInputs: an annual source without coverage stops", {
+  s <- noCoverage("ecccFireHistory")
   expect_error(chk(fireFeatures("ecccFireHistory", "fire", 2022L), 2024L, sources = s),
                "ecccFireHistory has no coverageStart/coverageEnd")
 })

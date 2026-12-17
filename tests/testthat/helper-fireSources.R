@@ -1,6 +1,6 @@
 # The shipped sources with the annual fire history (layer 109) covering 1900 to
 # the current year, for fixtures whose fire features carry source
-# "ecccFireHistory". The shipped coverage is empty: the layer does not state it.
+# "ecccFireHistory". The shipped coverage is shorter (1965 to 2024).
 fireTestSources <- function() {
   s <- data.table::copy(registry("sources"))
   s[sourceKey == "ecccFireHistory",

@@ -294,7 +294,8 @@
   (`ecccFire40`). `adaptECCC()` stops if the period that the layer's records state
   (`FIRE_YR_PD`, all records together) differs from the registered one, so an older or newer
   copy of the layer cannot pass for it. The yearly layer (`ecccFireHistory`) states no
-  coverage, so its cells stay empty.
+  coverage; the registry gives 1965 to 2024 as the project lead's assumption: no year is
+  missing altogether, though not every fire is mapped. Fire years outside it still stop.
 * NT1 human disturbance from the best current data. Both boreal frameworks count ECCC's
   2020 mapping (`ecccHuman2020`) plus the new inventory `ilcAfterECCC`: the Current records
   of GNWT's Inventory of Landscape Change that start later.
