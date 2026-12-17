@@ -9,6 +9,13 @@ nt1Eccc <- function(x0 = 0, class = "Road", added = 2015L) {
                                  Year_added = added)
   v
 }
+# A 1 m square on the line of nt1Eccc(): it adds no visible area.
+nt1EcccArea <- function() {
+  v <- terra::vect("POLYGON ((500 0, 501 0, 501 1, 500 1, 500 0))", crs = nt1Crs)
+  terra::values(v) <- data.frame(OBJECTID = 1L, Class = "Mine", HDYR = "2020", Year_added = 2015L)
+  v
+}
+nt1Base <- function() list(ecccHumanLines = nt1Eccc(), ecccHumanPolys = nt1EcccArea())
 nt1Ilc <- function(UID, x0, on, type = "All-Season Road", version = "Current", off = 2025L) {
   v <- terra::vect(nt1Wkt(x0), crs = nt1Crs)
   terra::values(v) <- data.frame(UID = UID, DisturbanceType = type, FCODE = NA_character_,
@@ -99,13 +106,13 @@ test_that("the cut-off year is ECCC's coverageEnd in the sources registry", {
 
 test_that("ECCC plus the supplement is the union, in both frameworks", {
   # The new road (500 to 1500 m) overlaps the ECCC road (0 to 1000 m); b is older.
-  ly <- list(ecccHumanLines = nt1Eccc(), ilcLinesAfterECCC = nt1Ilc(c("a", "b"), c(500, 9e4), c(2022L, 2018L)))
+  ly <- c(nt1Base(), ilcLinesAfterECCC = nt1Ilc(c("a", "b"), c(500, 9e4), c(2022L, 2018L)))
   for (f in boreal) {
     expect_equal(nt1Km2(nt1Run(ly, f)), nt1Line(1.5), tolerance = 1e-3, info = f)
     expect_equal(nt1Km2(nt1Run(ly, f, year = 2021L)), nt1Line(1), tolerance = 1e-3, info = f)
     # The two comparison cases.
-    expect_equal(nt1Km2(nt1Run(ly[1], f)), nt1Line(1), tolerance = 1e-3, info = f)
-    expect_equal(nt1Km2(nt1Run(list(ilcLines = ly[[2]]), f)), 2 * nt1Line(1), tolerance = 1e-3, info = f)
+    expect_equal(nt1Km2(nt1Run(ly[1:2], f)), nt1Line(1), tolerance = 1e-3, info = f)
+    expect_equal(nt1Km2(nt1Run(list(ilcLines = ly[[3]]), f)), 2 * nt1Line(1), tolerance = 1e-3, info = f)
   }
   x <- suppressMessages(runAdapters(ly))$features
   expect_identical(table(x$attr$source)[["ilcLinesAfterECCC"]], 1L)
@@ -122,10 +129,11 @@ test_that("ECCC with the whole ILC stops, and so does the supplement without ECC
     expect_error(nt1Run(list(ilcLines = l, ilcLinesAfterECCC = l), f),
                  "ilcAfterECCC.*ecccHuman2020", info = f)
   }
-  # ECCC was selected and has no feature in this area: nothing is missing.
-  expect_equal(nt1Km2(nt1Run(list(ilcLinesAfterECCC = l), "ecccBoreal",
-                             selectedSources = c("ecccHumanLines", "ilcLinesAfterECCC"))),
-               nt1Line(1), tolerance = 1e-3)
+  # A selected key is no evidence that the layer was loaded.
+  expect_error(nt1Run(list(ilcLinesAfterECCC = l), "ecccBoreal",
+                      selectedSources = c("ecccHumanLines", "ecccHumanPolys", "ilcLinesAfterECCC")),
+               "no counted feature of ecccHumanLines, ecccHumanPolys.*not loaded")
+  expect_false("selectedSources" %in% names(formals(checkInventories)))
   # Bathurst does not count the supplement, so it needs no ECCC there.
   expect_equal(nrow(nt1Run(list(ilcLinesAfterECCC = l), "bathurstCLDF")), 0)
 })
@@ -139,4 +147,81 @@ test_that("ILC trails and cutlines do not count in the boreal frameworks; unknow
     expect_identical(r[type %in% c("ilcCodeSL", "trail")]$countsStatus, c("none", "none"), info = f)
     expect_identical(sum(r$countsStatus == "none"), 2L, info = f)
   }
+})
+
+test_that("the supplement needs counted features from each source of its base", {
+  l <- nt1Ilc("a", 5e4, 2022L)
+  all <- c(nt1Base(), ilcLinesAfterECCC = l)
+  for (f in boreal) {
+    expect_no_error(nt1Run(all, f))
+    expect_error(nt1Run(all[-1], f), "no counted feature of ecccHumanLines\\. .*not loaded", info = f)
+    expect_error(nt1Run(all[-2], f), "no counted feature of ecccHumanPolys\\. .*not loaded", info = f)
+    # Loaded, but the framework does not count it.
+    fw <- registry("frameworks", overrides = data.frame(
+      framework = f, variant = "plan", countsInventories = "ilcAfterECCC|ecccFireAnnual"))
+    expect_error(nt1Run(all, f, frameworks = fw), "no counted feature of ecccHumanLines, ecccHumanPolys",
+                 info = f)
+  }
+  # ECCC alone has no such need.
+  expect_no_error(nt1Run(all[1]))
+})
+
+test_that("a registry override cannot pull the shipped human inventories apart", {
+  ov <- function(...) registry("sources", overrides = data.frame(...))
+  # Back to the old group names, for each inventory in turn and for the pair of one.
+  expect_error(ov(sourceKey = "cldfFootprint", coverageGroup = "bathurstNT"), "cldfFootprint = cldf2019 / bathurstNT")
+  expect_error(ov(sourceKey = c("ilcLines", "ilcAreas"), coverageGroup = "bathurstNT"), "ilcLines = ilc / bathurstNT")
+  expect_error(ov(sourceKey = c("ecccHumanLines", "ecccHumanPolys"), coverageGroup = "ecccHuman"),
+               "ecccHumanLines = ecccHuman2020 / ecccHuman")
+  # One new name for all of them separates nothing.
+  human <- c("cldfFootprint", "ilcLines", "ilcAreas", "ecccHumanLines", "ecccHumanPolys")
+  expect_no_error(ov(sourceKey = human, coverageGroup = "mine"))
+  # The supplement cannot pass for the whole ILC, nor any source for another inventory.
+  expect_error(ov(sourceKey = c("ilcLinesAfterECCC", "ilcAreasAfterECCC"), inventory = "ilc",
+                  coverageGroup = "humanNT"), "ilcLinesAfterECCC = ilc / humanNT")
+  expect_error(ov(sourceKey = c("ecccHumanLines", "ecccHumanPolys"), inventory = "other"), "ecccHumanLines = other")
+  # A hand-built registry is checked where it is used, too.
+  s <- registry("sources")
+  s[sourceKey %in% c("ilcLines", "ilcAreas"), coverageGroup := "bathurstNT"]
+  x <- suppressMessages(runAdapters(nt1Base()))$features
+  expect_error(checkInventories(x, "ecccBoreal", "plan", sources = s), "ilcLines = ilc / bathurstNT")
+})
+
+test_that("adaptECCC: the human layers must be of the registered year", {
+  old <- nt1Eccc(c(0, 5000))
+  old$HDYR <- c("2020", "2015")
+  expect_error(adaptECCC(lines = old), "HDYR.*2020.*ecccHumanLines:2 = 2015")
+  p <- nt1EcccArea()
+  for (bad in c("2025", "", NA)) {
+    p$HDYR <- bad
+    expect_error(adaptECCC(polys = p), "HDYR.*ecccHumanPolys:1", info = bad)
+  }
+  p$HDYR <- NULL
+  expect_error(adaptECCC(polys = p), "missing fields: HDYR")
+  # The registry says which year: an override for a newer copy accepts it.
+  p$HDYR <- "2025"
+  s <- registry("sources", overrides = data.frame(
+    sourceKey = c("ecccHumanLines", "ecccHumanPolys"), coverageEnd = 2025))
+  expect_identical(adaptECCC(polys = p, sources = s)$features$attr$yearOn, 2015L)
+  s[sourceKey == "ecccHumanPolys", coverageEnd := NA_real_]
+  expect_error(adaptECCC(polys = p, sources = s), "ecccHumanPolys has no coverageEnd")
+})
+
+test_that("coverage years of any source must be plausible", {
+  for (v in c(-1, 1850, 9999)) {
+    expect_error(registry("sources", overrides = data.frame(
+      sourceKey = c("ecccHumanLines", "ecccHumanPolys"), coverageEnd = v)), "coverageEnd.*ecccHumanLines")
+    expect_error(registry("sources", overrides = data.frame(
+      sourceKey = "ilcLines", coverageStart = v)), "coverageStart.*ilcLines")
+  }
+})
+
+test_that("the supplement's adapter says once what it left out, and not that it counts", {
+  l <- nt1Ilc(c("a", "b", "c"), (0:2) * 1e4, c(2022L, NA, 2021L),
+              version = c("Current", "Current", "Historic"), off = c(2025L, 2025L, 2023L))
+  said <- testthat::capture_messages(adaptILCAfterECCC(lines = l))
+  expect_length(said, 1L)
+  expect_match(said, "1 kept; left out: 0 .*1 with no start year, 1 retired")
+  # The whole ILC still says how it counts them.
+  expect_length(testthat::capture_messages(adaptILC(lines = l)), 2L)
 })

@@ -59,10 +59,11 @@ coverageConflicts <- function(sourceKeys, sources) {
 #' * kept observed features from two inventories of one coverage group (the
 #'   alternatives over the same ground, such as the CLDF footprint and the ILC,
 #'   or the two ECCC fire layers). Inventories of different groups combine;
-#' * kept observed features of a supplement without its base. `ilcAfterECCC`
-#'   holds only what is newer than `ecccHuman2020`, so alone it would give a
-#'   small but plausible disturbance. The base is there when a kept feature or
-#'   `selectedSources` is of it.
+#' * kept observed features of a supplement without its whole base.
+#'   `ilcAfterECCC` holds only what is newer than `ecccHuman2020`, so without
+#'   it a run would give a small but plausible disturbance. Each source of the
+#'   base needs a kept feature. Hand the features over whole, not cropped to a
+#'   study area: then a source with no feature is one that was not loaded.
 #' Which alternative is loaded is chosen upstream, by the `sources` a scenario
 #' or run selects; this function only refuses both. Several sources of one
 #' inventory (the ILC lines and areas) are accepted.
@@ -72,13 +73,11 @@ coverageConflicts <- function(sourceKeys, sources) {
 #'   [frameworkMethod()] against `frameworks`.
 #' @param frameworks A frameworks registry (see [registry()]).
 #' @param sources The effective sources registry.
-#' @param selectedSources The source keys the run selected, or `NULL`. A selected
-#'   base inventory with no feature in the area is not missing.
 #' @return `features` without the features the framework does not count.
 #' @export
 checkInventories <- function(features, framework, variant,
                              frameworks = registry("frameworks"),
-                             sources = registry("sources"), selectedSources = NULL) {
+                             sources = registry("sources")) {
   fail <- function(...) stop("checkInventories: ", ..., call. = FALSE)
   features <- upgradeFeatures(features)
   # Not validateRegistry(): that also checks fire coverage, which a framework
@@ -87,7 +86,7 @@ checkInventories <- function(features, framework, variant,
   if (!is.data.frame(sources) || !all(need %in% names(sources))) {
     fail("sources must be a sources registry with columns ", paste(need, collapse = ", "))
   }
-  msg <- shippedFirePairProblem(sourceInventories(sources))
+  msg <- shippedInventoryProblem(sourceInventories(sources))
   if (!is.null(msg)) fail("sources: ", msg)
   fw <- frameworkMethod(framework, variant, frameworks)
   split <- function(v) strsplit(v, "|", fixed = TRUE)[[1L]]
@@ -128,13 +127,15 @@ checkInventories <- function(features, framework, variant,
          "ground: ", paste(clash, collapse = "; "),
          ". Choose one in the run's sources selection")
   }
-  counted <- intersect(inventory[keep & observed], names(supplementInventories))
-  there <- c(inventory[keep & observed], si$inventory[si$sourceKey %in% selectedSources])
-  alone <- counted[!supplementInventories[counted] %in% there]
-  if (length(alone)) {
-    fail("inventory ", idList(alone), " only adds to inventory ",
-         idList(supplementInventories[alone]), ", which this run does not have; add its sources ",
-         "to the run's sources selection")
+  for (extra in intersect(names(supplementInventories), inventory[keep & observed])) {
+    base <- supplementInventories[[extra]]
+    absent <- setdiff(si$sourceKey[si$inventory == base], a$source[keep & observed])
+    if (length(absent)) {
+      fail("inventory ", extra, " only adds to inventory ", base, ", but there is no counted ",
+           "feature of ", idList(absent), ". Features come uncropped, so the source was not ",
+           "loaded, or ", framework, " / ", variant, " does not count it; add it to the run's ",
+           "sources selection")
+    }
   }
   if (all(keep)) return(features)
   queryFeatures(features, featureID = a$featureID[keep])

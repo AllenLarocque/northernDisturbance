@@ -40,6 +40,12 @@ emptyGeneratorLayer <- function(geometry) {
 #' `dataClass`) and `createdInSimulationTime` (the entry year of the feature
 #' from [statusAt()]; `NA` when unknown).
 #'
+#' Records of every inventory that counts are sent as they are. Under the boreal
+#' frameworks `ecccHuman2020` and `ilcAfterECCC` both count, and many newer ILC
+#' records map again what ECCC has, so one road can reach the generator as two
+#' records. Zones of influence are unions and count it once; a number of records
+#' or a summed length counts it twice.
+#'
 #' Geometry policy: send, never coerce. A selected feature whose effective type
 #' has no map, or whose geometry set is not the one the class takes (a road
 #' drawn as a polygon), is not sent. It stays in the features. One message says

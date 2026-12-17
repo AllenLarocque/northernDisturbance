@@ -282,18 +282,25 @@
   of GNWT's Inventory of Landscape Change that start later.
   * The new sources `ilcLinesAfterECCC` and `ilcAreasAfterECCC` read the two ILC layers with
     the new `adaptILCAfterECCC()`. The cut-off is the `coverageEnd` (2020) of ECCC's sources
-    in the registry. Undated and retired records are left out, with a message.
+    in the registry. Undated and retired records are left out, with a message. A later start
+    year is often the year of imagery or data entry, not of building.
   * A run selects one of three cases by its `sources`: ECCC plus `ilcAfterECCC`, ECCC alone,
     or the whole ILC alone.
   * ECCC, the whole ILC and the CLDF footprint are now alternatives: one coverage group,
     `humanNT` (before, `bathurstNT` and `ecccHuman`). ECCC with the whole ILC stops under a
     boreal framework. Before, the ILC was left out with a message.
-  * `checkInventories()` also stops on `ilcAfterECCC` without ECCC. It takes
-    `selectedSources`, which `buildInfluence()` passes on.
+  * `checkInventories()` also stops on `ilcAfterECCC` without counted features of each ECCC
+    layer.
+  * A registry override can no longer give a shipped human source another inventory, or put
+    the human alternatives in different coverage groups. The fire layers had that rule.
+  * `adaptECCC()` needs `HDYR` on every human record, equal to the registered `coverageEnd`.
+    Coverage years of every source must be between 1900 and the current year.
   * `sourceInventories()` is exported: it gives the inventory of a feature's `source`.
 * `gnwtBoreal2019`/`plan` has its `countsInventories`, so it runs as shipped.
   `methodVerified` stays `FALSE`.
 * ILC trails and cutlines (types `trail` and `ilcCodeSL`) do not count in the boreal
-  frameworks, which count disturbance visible on Landsat at 1:50,000.
+  frameworks, which count disturbance visible on Landsat at 1:50,000. That trails and
+  cutlines are not visible there is our inference from the records, not a rule of either
+  framework (evidence in `zoiRules.csv`).
 * The `Class` labels of the live ECCC layers are mapped (typeMaps family `eccc`), so
   `adaptECCC()` reads them without an override.

@@ -224,7 +224,7 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
     # Counted inventories and origins first: features a framework does not
     # count must not feed the area, and alternatives are refused.
     x <- checkInventories(x, framework, variant, frameworks = frameworks,
-                          sources = sources, selectedSources = selectedSources)
+                          sources = sources)
     checkFireInputs(x, year = year, fireYear = fireYear, sources = sources,
                     selectedSources = selectedSources, types = types,
                     fireTreatment = fw$fireTreatment,

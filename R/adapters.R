@@ -244,7 +244,10 @@ adaptILC <- function(lines = NULL, areas = NULL, maps = registry("typeMaps"),
 #' `featureID`, so results tell them from ECCC's and from the whole ILC's.
 #'
 #' The cut-off is the `coverageEnd` that the sources registry gives the
-#' `ecccHuman2020` sources; none, or two different ones, stops the call.
+#' `ecccHuman2020` sources; none, or two different ones, stops the call. The
+#' features do not carry the cut-off: after a change of that `coverageEnd`,
+#' adapt the ILC and ECCC layers again. Features adapted under another registry
+#' are not detected.
 #'
 #' `YearOnLandscape` is often the year of the imagery or of the database entry,
 #' so a kept record is newly **mapped**, not always newly built. Many lie on
@@ -269,7 +272,10 @@ adaptILCAfterECCC <- function(lines = NULL, areas = NULL, maps = registry("typeM
          "sources registry (the year the mapping shows); they have: ",
          if (length(cutoff)) idList(cutoff) else "no source", call. = FALSE)
   }
-  x <- adaptILC(lines, areas, maps = maps, sources = sources, types = types, rules = rules)$features
+  # Its messages say how the whole ILC counts retired and undated records; here
+  # they are left out, as the message below says.
+  x <- suppressMessages(adaptILC(lines, areas, maps = maps, sources = sources, types = types,
+                                 rules = rules))$features
   a <- x$attr
   retired <- !is.na(a$yearOff) # only Historic records have an end (see adaptILC())
   undated <- !retired & is.na(a$yearOn)
@@ -297,12 +303,13 @@ adaptILCAfterECCC <- function(lines = NULL, areas = NULL, maps = registry("typeM
 #' Human features: `Class` is mapped to a type with the `eccc` typeMaps
 #' family (unmapped labels stop the call, as in [adaptILC()]); `status` is
 #' `"active"`; `yearOn` is `Year_added`, and `HDYR` for features where `Year_added` is
-#' `NA` or the layer has no such field (a layer with neither stops). Lines get `widthM` 0: the framework's
+#' blank or the layer has no such field. `HDYR`, the year the mapping shows, must
+#' be the source's `coverageEnd` in `sources` on every record: another copy of
+#' the layer, of another year, stops the call. Lines get `widthM` 0: the framework's
 #' uniform buffer runs from the centreline (see [buildInfluence()]).
 #'
 #' Dates are read strictly. A blank (`NA` or empty) `Year_added` falls back to
-#' `HDYR` per feature, and `HDYR` is parsed only where `Year_added` is blank.
-#' A nonblank value that is not a whole year from 1900 to the current year
+#' `HDYR` per feature. A nonblank value that is not a whole year from 1900 to the current year
 #' stops the call, naming the feature IDs and values. `yearBasis` is `onset`
 #' where `Year_added` gave the year and `detection` where `HDYR` did.
 #'
@@ -318,12 +325,13 @@ adaptILCAfterECCC <- function(lines = NULL, areas = NULL, maps = registry("typeM
 #'
 #' @param lines,polys,fire Polygon or line `SpatVector`s (lines for `lines`,
 #'   polygons for `polys` and `fire`), or `NULL`; at least one is needed.
-#'   Human layers need the fields `Class` and `Year_added` or `HDYR`.
+#'   Human layers need the fields `Class` and `HDYR`.
 #' @param fireYearField The period field of `fire`: `"FIRE_YR_PD"` (the only
 #'   one this function takes; `NULL` is the same).
 #' @param maps A typeMaps registry; `Class` is mapped with the `eccc` family.
 #' @param sources A sources registry; `ecccFire40`'s `coverageStart` and
-#'   `coverageEnd` are the fire snapshot's period, `coverageEnd` its vintage.
+#'   `coverageEnd` are the fire snapshot's period, `coverageEnd` its vintage;
+#'   `coverageEnd` of the human sources is the year their mapping shows.
 #' @param idField The field holding each feature's unique ID within its
 #'   layer; it becomes `sourceID`. Defaults to `"OBJECTID"`; to verify against
 #'   the live layers.
@@ -342,19 +350,23 @@ adaptECCC <- function(lines = NULL, polys = NULL, fire = NULL,
   }
   features <- newFeatures()
   human <- function(v, geom, key) {
-    v <- checkLayer(v, geom, c(idField, "Class"), caller)
+    v <- checkLayer(v, geom, c(idField, "Class", "HDYR"), caller)
     d <- terra::values(v)
     yf <- intersect(c("Year_added", "HDYR"), names(d))
-    if (!length(yf)) {
-      stop(caller, ": ", key, " needs a Year_added or HDYR field", call. = FALSE)
-    }
     if (!nrow(d)) return(NULL)
     checkIDs(d[[idField]], idField, paste0(caller, " (", key, ")"))
     id <- paste0(key, ":", d[[idField]])
     # Per feature: Year_added, and HDYR only where Year_added is blank.
     yr <- yearFromFields(d, yf, id, paste0(caller, " (", key, ")"))
-    basis <- ifelse(is.na(yr$from), NA_character_,
-                    ifelse(yr$from == yf[1] & yf[1] == "Year_added", "onset", "detection"))
+    mapped <- sourceCoverage(key, sources, "coverageEnd", caller)
+    bad <- !trimws(as.character(d$HDYR)) %in% as.character(mapped)
+    if (any(bad)) {
+      stop(caller, ": HDYR (the year the mapping shows) must be ", mapped, ", the coverageEnd of ",
+           key, " in the sources registry, not: ", idList(paste0(id[bad], " = ", d$HDYR[bad])),
+           "; this is not the layer that the row describes. Correct the row or use the right copy",
+           call. = FALSE)
+    }
+    basis <- ifelse(yr$from == "Year_added", "onset", "detection")
     type <- mapSourceTypes(d$Class, "eccc", maps)
     attr <- data.table::data.table(
       featureID = id, type = type, sourceType = as.character(d$Class),
