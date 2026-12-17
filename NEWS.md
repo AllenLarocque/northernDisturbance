@@ -239,9 +239,14 @@
   plan and Appendix B do not list them. Before, one such line stopped the build. The ILC
   label `Cutline` is now mapped.
 * The live ILC layers now run through the Bathurst plan. The seven missing `ilc` line
-  labels are mapped to the types of their codes. The 12 types that Appendix B does not
-  name (`bridge`, `cutline`, `forestry`, `geotechnical`, `oilGas`, `other`,
-  `recreation`, `remediation`, `research`, `seismic`, `trail`, `unknown`) have explicit
-  `countsStatus` `none` rows in `bathurstCLDF`/`plan`; before, one such feature stopped
-  the build. `mineActive`, `mineClosed` and `communication` get a `defaultWidthM` of
-  20 m, the width the ILC uses for such lines when none is recorded.
+  labels are mapped to the types of their codes, and every human type has a rule in
+  `bathurstCLDF`/`plan`; before, one feature of a type without a rule stopped the build.
+  * `unknown` counts like `misc` (1 km): Appendix B's class is "miscellaneous/uncertain".
+  * `bridge`, `cutline`, `forestry`, `geotechnical`, `oilGas`, `other`, `recreation`,
+    `research` and `seismic` have no class in Appendix B: `countsStatus` `none`.
+  * `trail` is `none`: Appendix B names trails as linear features but gives them no class,
+    width, zone or rank.
+  * `remediation` is `none`, with a known gap: past mines under remediation belong to
+    Appendix B's past-mine class and need corrections per record.
+* `adaptILC()` fills a missing (or 0) `LinearWidth_m` with twice the `half_width` of the
+  same record, and stops on a line with neither whose type has no `defaultWidthM`.

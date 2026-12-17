@@ -108,15 +108,21 @@ adaptCLDFFootprint <- function(v, maps = registry("typeMaps"),
 #' code's type. Lines stay lines: their width is kept in `widthM` and applied
 #' later.
 #'
+#' Line widths come from the record: `widthM` is `LinearWidth_m`, or, where that
+#' is missing or 0, twice the `half_width` GNWT gives the same line. With neither,
+#' `widthM` is `NA` if the type has a `defaultWidthM`, and the call stops if not.
+#'
 #' @param lines A line `SpatVector` with fields `UID`, `DisturbanceType`,
 #'   `FCODE`, `ZOI`, `Priority`, `LinearWidth_m`, `YearOnLandscape`,
-#'   `YearOffOrChanged`, or `NULL`.
+#'   `YearOffOrChanged`, or `NULL`. An optional field `half_width` fills missing
+#'   widths.
 #' @param areas A polygon `SpatVector` with fields `UID`, `DisturbanceType`,
 #'   `FootprintArea_Ha`, `YearOnLandscape`, `YearOffOrChanged`, or `NULL`.
 #' @param maps A typeMaps registry.
 #' @param sources A sources registry; the layer URL becomes the override
 #'   `source`.
-#' @param types A disturbanceTypes registry, for the class of code types.
+#' @param types A disturbanceTypes registry, for the class of code types and
+#'   whether a type has a `defaultWidthM`.
 #' @param rules Resolved zone-of-influence rules (see [resolveZoiRules()]),
 #'   for the priority check.
 #' @return A list of `features` and `overrides` as for
@@ -127,7 +133,7 @@ adaptCLDFFootprint <- function(v, maps = registry("typeMaps"),
 #'   (a `countsStatus` `none` rule needs no priority).
 #'   Stops on missing fields, a missing or empty `UID`, unmapped labels or
 #'   codes, lines whose `FCODE` and `DisturbanceType` give different types
-#'   (naming their UIDs), and features of a counting type with a zone of
+#'   (naming their UIDs), lines with no width (see above), and features of a counting type with a zone of
 #'   influence but no priority from either their override or their type's rule.
 #' @export
 adaptILC <- function(lines = NULL, areas = NULL, maps = registry("typeMaps"),
@@ -162,7 +168,7 @@ adaptILC <- function(lines = NULL, areas = NULL, maps = registry("typeMaps"),
     }
     id <- paste0("ilcLines:", d$UID)
     attr <- ilcAttr(d, id, type, "ilcLines")
-    data.table::set(attr, j = "widthM", value = as.double(d$LinearWidth_m))
+    data.table::set(attr, j = "widthM", value = ilcLineWidth(d, type, types))
     features <- addAdapted(attr, lines, id, features)
     has <- !is.na(d$ZOI)
     overrides <- data.table::data.table(
@@ -507,6 +513,28 @@ yearFromFields <- function(d, fields, ids, caller) {
     from[which(todo)[!is.na(y)]] <- f
   }
   list(year = year, from = from)
+}
+
+# Widths (m) of ILC lines: LinearWidth_m, else twice the half_width of the same
+# record (layer 213 fills it on every line, with the plan's class width where
+# there is one). 0 is no width. With neither, NA if the type has a
+# defaultWidthM (buildInfluence() applies it); otherwise stops.
+ilcLineWidth <- function(d, type, types) {
+  known <- function(w) {
+    w <- as.double(w)
+    ifelse(is.na(w) | w <= 0, NA_real_, w)
+  }
+  width <- known(d$LinearWidth_m)
+  if ("half_width" %in% names(d)) {
+    width <- ifelse(is.na(width), 2 * known(d$half_width), width)
+  }
+  bad <- is.na(width) & is.na(types$defaultWidthM[match(type, types$type)])
+  if (any(bad)) {
+    stop("adaptILC: lines with no width (LinearWidth_m and half_width are missing or 0) ",
+         "of types with no defaultWidthM: ", idList(unique(type[bad])), " (UIDs ",
+         idList(d$UID[bad]), ")", call. = FALSE)
+  }
+  width
 }
 
 # Attribute rows shared by ILC lines and areas.

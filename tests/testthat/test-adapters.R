@@ -427,9 +427,8 @@ test_that("a Bathurst plan build runs on every live ILC label; only App. B types
     UID = paste0("L", seq_len(n)), DisturbanceType = names(ilcLineLabels),
     FCODE = unname(ilcLineLabels), ZOI = ilcLineZoi, Priority = NA_real_,
     LinearWidth_m = NA_real_, YearOnLandscape = NA_integer_, YearOffOrChanged = 2025L)
-  # Every width empty, as some lines of seven codes are in the live layer.
-  # Mineral exploration lines all have one.
-  l$LinearWidth_m[l$FCODE %in% "MIN_EXPL"] <- 3
+  # Every width empty, as on some live lines; half_width never is.
+  l$half_width <- 10
   m <- length(ilcAreaLabels)
   x0 <- 1e5 * seq_len(m)
   p <- terra::vect(sprintf("POLYGON ((%.0f 1e6, %.0f 1e6, %.0f 1000500, %.0f 1000500, %.0f 1e6))",
@@ -442,13 +441,58 @@ test_that("a Bathurst plan build runs on every live ILC label; only App. B types
     z <- buildInfluence(a$features, overrides = a$overrides, framework = "bathurstCLDF",
                         variant = "plan", year = 2019L, sources = registry("sources")),
     paste("bridge (1), forestry (1), geotechnical (1), ilcCodeSL (1), oilGas (2), other (2),",
-          "recreation (1), remediation (1), research (1), seismic (1), trail (1), unknown (2)"),
+          "recreation (1), remediation (1), research (1), seismic (1), trail (1)"),
     fixed = TRUE)
   expect_setequal(z$type, c(
     "settlement", "mineActive", "powerGeneration", "mineralExploration", "quarry", "camp",
     "airstrip", "mineClosed", "highway", "haulRoad", "allSeasonRoad", "powerline",
     "winterRoadTC", "communication", "industrial", "culvert", "stagingArea", "fuelStorage",
-    "misc", "winterRoad"))
+    "misc", "unknown", "winterRoad"))
+  # The width reaches the zone: a 20 m wide, 5 km long line plus 1 km.
+  fibre <- buildInfluence(queryFeatures(a$features, featureID = "ilcLines:L2"),
+                          overrides = a$overrides, framework = "bathurstCLDF",
+                          variant = "plan", year = 2019L, sources = registry("sources"))
+  b <- terra::buffer(l[2], 1010, quadsegs = 30L)
+  expect_equal(fibre$area_m2, terra::expanse(b, unit = "m", transform = FALSE),
+               tolerance = 1e-6)
+})
+
+test_that("an ILC line with no LinearWidth_m takes twice its own half_width", {
+  v <- segments(5)
+  terra::values(v) <- data.frame(
+    UID = paste0("L", 1:5),
+    DisturbanceType = c("Fibre Optic Lines", "Mining-Active", "Mining-Closed",
+                        "Unknown", "Fibre Optic Lines"),
+    FCODE = c("COMM", "MINE_ACTIV", "MINE_PAST", NA, "COMM"), ZOI = NA_real_,
+    Priority = NA_real_, LinearWidth_m = c(NA, NaN, 0, NA, 18), half_width = c(10, 10, 6, 10, 99),
+    YearOnLandscape = NA_integer_, YearOffOrChanged = NA_integer_)
+  # 0 is no width either; a recorded width wins over half_width.
+  expect_identical(adaptILC(v)$features$attr$widthM, c(20, 20, 12, 20, 18))
+  # Neither: a type with a default keeps NA (the default applies later) ...
+  road <- v[1]
+  road$DisturbanceType <- "Highway"
+  road$FCODE <- "HW"
+  road$half_width <- NA_real_
+  expect_identical(adaptILC(road)$features$attr$widthM, NA_real_)
+  # ... and a type without one stops, naming the line; so does a layer with
+  # no half_width field.
+  v$half_width[2] <- NA
+  expect_error(adaptILC(v), "no width.*L2")
+  v$half_width <- NULL
+  expect_error(adaptILC(v[1]), "no width.*L1")
+})
+
+test_that("the ILC widths are no type defaults: other sources and points still need a width", {
+  ty <- c("communication", "mineActive", "mineClosed")
+  dt <- registry("disturbanceTypes")
+  expect_true(all(is.na(dt$defaultWidthM[match(ty, dt$type)])))
+  for (one in ty) for (wkt in c("POINT (0 0)", "LINESTRING (0 0, 1000 0)")) {
+    g <- terra::vect(wkt, crs = "ESRI:102002")
+    g$featureID <- "x"
+    x <- addFeatures(newFeatures(), data.frame(featureID = "x", type = one, status = "active"), g)
+    expect_error(buildInfluence(x, framework = "bathurstCLDF", variant = "plan", year = 2019L),
+                 paste0("no width.*", one))
+  }
 })
 
 test_that("every human type has a Bathurst plan rule; types App. B does not name get none", {
@@ -458,10 +502,17 @@ test_that("every human type has a Bathurst plan rule; types App. B does not name
   none <- zr[countsStatus == "none"]
   expect_setequal(none$type, c(
     "bridge", "cutline", "forestry", "geotechnical", "ilcCodeSL", "oilGas", "other",
-    "recreation", "remediation", "research", "seismic", "trail", "unknown"))
+    "recreation", "remediation", "research", "seismic", "trail"))
   expect_true(all(grepl("App. B", none$evidence)))
   # A rule that counts has a zone and a rank.
   counted <- zr[countsStatus != "none"]
   expect_false(anyNA(counted$zoiM))
   expect_false(anyNA(counted$priority))
+  # Unknown counts as App. B's Miscellaneous/uncertain class.
+  cols <- c("zoiM", "zoiMaxM", "priority", "countsStatus")
+  expect_identical(as.list(zr[type == "unknown", cols, with = FALSE]),
+                   as.list(zr[type == "misc", cols, with = FALSE]))
+  # What App. B does say of the excluded types is in the evidence.
+  expect_match(zr[type == "trail"]$evidence, "B1")
+  expect_match(zr[type == "remediation"]$evidence, "MINE_PAST.*1002082")
 })
