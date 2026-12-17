@@ -240,7 +240,9 @@ test_that("an ECCC mineClosed feature counts under ecccBoreal/plan", {
   plan <- registry("zoiRules")
   plan <- plan[plan$variant == "plan"]
   expect_true(all(plan$countsStatus %in% c("active|inactive|recovered", "none")))
-  expect_identical(unique(plan$framework[plan$countsStatus == "none"]), "bathurstCLDF")
+  # In the boreal frameworks only ILC trails and cutlines never count.
+  expect_setequal(plan[framework != "bathurstCLDF" & countsStatus == "none"]$type,
+                  c("trail", "ilcCodeSL"))
   g <- terra::vect(stSq(0), crs = stCrs)
   g$featureID <- "h1"
   x <- addFeatures(newFeatures(), data.frame(

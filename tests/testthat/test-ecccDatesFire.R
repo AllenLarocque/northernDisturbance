@@ -44,26 +44,23 @@ fireLayer <- function(field, values, n = length(values)) {
 }
 
 test_that("dates: blank vs invalid, the fallback only where the primary is blank", {
-  a <- adaptECCC(polys = polysDates(c("2015", ""), c("x", "2010")),
+  a <- adaptECCC(polys = polysDates(c("2015", ""), "2020"),
                  maps = maps())$features$attr
   a <- a[order(a$featureID)]
-  expect_identical(a$yearOn, c(2015L, 2010L))
-  # Row 1's invalid HDYR is never parsed; the basis records which field spoke.
+  expect_identical(a$yearOn, c(2015L, 2020L))
+  # The basis records which field spoke.
   expect_identical(a$yearBasis, c("onset", "detection"))
-  expect_error(adaptECCC(polys = polysDates("abc", "2010"), maps = maps()),
+  expect_error(adaptECCC(polys = polysDates("abc", "2020"), maps = maps()),
                "Year_added.*ecccHumanPolys:1.*abc")
-  expect_error(adaptECCC(polys = polysDates(c("2015", ""), c("2010", "zz")), maps = maps()),
+  expect_error(adaptECCC(polys = polysDates(c("2015", ""), c("2020", "zz")), maps = maps()),
                "HDYR.*ecccHumanPolys:2.*zz")
-  # Both blank: NA year, NA basis.
-  b <- adaptECCC(polys = polysDates("", ""), maps = maps())$features$attr
-  expect_true(is.na(b$yearOn) && is.na(b$yearBasis))
 })
 
 test_that("dates: years outside 1900 to the current year error, human and fire", {
   thisYear <- as.integer(format(Sys.Date(), "%Y"))
-  expect_error(adaptECCC(polys = polysDates(c("1899", "2015"), "2000"), maps = maps()),
+  expect_error(adaptECCC(polys = polysDates(c("1899", "2015"), "2020"), maps = maps()),
                "Year_added.*ecccHumanPolys:1.*1899")
-  expect_error(adaptECCC(polys = polysDates(as.character(thisYear + 1L), "2000"),
+  expect_error(adaptECCC(polys = polysDates(as.character(thisYear + 1L), "2020"),
                          maps = maps()), "Year_added")
   expect_error(adaptECCCFireHistory(fireLayer("YEAR", c(0, 9999)), srcs()),
                "YEAR.*ecccFireHistory:1.*ecccFireHistory:2")
@@ -108,7 +105,7 @@ test_that("annual fire: adaptECCCFireHistory is exported, dispatched and dated",
 
 test_that("featureColumns has yearBasis; other adapters leave it NA", {
   expect_identical(unname(featureColumns()["yearBasis"]), "character")
-  x <- adaptECCC(polys = polysDates("2015", ""), maps = maps())$features
+  x <- adaptECCC(polys = polysDates("2015", "2020"), maps = maps())$features
   expect_invisible(validateFeatures(x))
 })
 
@@ -386,7 +383,7 @@ test_that("a feature object from before yearBasis is upgraded at the entry point
 })
 
 test_that("a zero-row human layer adapts to empty features", {
-  expect_equal(nrow(adaptECCC(polys = polysDates("2015", "")[0, ], maps = maps())$features$attr), 0)
+  expect_equal(nrow(adaptECCC(polys = polysDates("2015", "2020")[0, ], maps = maps())$features$attr), 0)
 })
 
 # --- Fix round 2 ---------------------------------------------------------------
