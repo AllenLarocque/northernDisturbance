@@ -11,13 +11,18 @@ maps <- function() {
     defersToCodeClass = NA_character_, source = NA_character_,
     evidence = "test fixture"))
 }
-# The shipped sources with the fire coverage filled in (the shipped values wait
-# for a live read): layer 103 is a snapshot with vintage 2024, layer 109 holds
-# annual fire for 1985-2024.
+# The shipped sources with fire coverage for the fixtures: layer 103 is a
+# snapshot with vintage 2024, layer 109 holds annual fire for 1985-2024.
 srcs <- function(start109 = 1985L, end109 = 2024L, vintage = 2024L) {
   s <- data.table::copy(registry("sources"))
   s[sourceKey == "ecccFire40", `:=`(coverageStart = 1985, coverageEnd = vintage)]
   s[sourceKey == "ecccFireHistory", `:=`(coverageStart = start109, coverageEnd = end109)]
+  s
+}
+# The shipped sources with no coverage for `key`.
+noCoverage <- function(key) {
+  s <- data.table::copy(registry("sources"))
+  s[sourceKey == key, `:=`(coverageStart = NA_real_, coverageEnd = NA_real_)]
   s
 }
 polysDates <- function(Year_added, HDYR) {
@@ -81,7 +86,7 @@ test_that("layer 103 becomes fireSnapshot dated at the source vintage", {
   expect_identical(r$zoiM, 0)
   # No vintage on record: stop, never infer it from the records.
   expect_error(adaptECCC(fire = fireLayer("FIRE_YR_PD", "2020-2024"),
-                         sources = registry("sources")), "ecccFire40.*vintage")
+                         sources = noCoverage("ecccFire40")), "ecccFire40.*vintage")
   expect_error(adaptECCC(fire = fireLayer("FIRE_YR_PD", "abcd"), sources = srcs()),
                "FIRE_YR_PD.*ecccFire40:1.*abcd")
 })
@@ -152,8 +157,21 @@ test_that("checkFireInputs: snapshot only at its vintage (both directions error)
   # A snapshot with zero records still errors at the wrong F.
   expect_error(chk(newFeatures(), 2020L, selected = "ecccFire40"), "vintage")
   # No vintage on record.
-  expect_error(chk(x, 2024L, selected = "ecccFire40", sources = registry("sources")),
+  expect_error(chk(x, 2024L, selected = "ecccFire40", sources = noCoverage("ecccFire40")),
                "ecccFire40.*coverage")
+})
+
+test_that("shipped fire coverage is what the live layers state (read 2026-12-17)", {
+  s <- registry("sources")
+  # Layer 103: FIRE_YR_PD is 1985-2024 on every record.
+  a <- adaptECCC(fire = fireLayer("FIRE_YR_PD", "1985-2024"), sources = s)$features
+  expect_identical(a$attr$yearOn, 2024L)
+  expect_no_error(chk(a, 2024L, selected = "ecccFire40", sources = s))
+  expect_error(chk(a, 2024L, selected = "ecccFire40", sources = s, treatment = "merged:41"),
+               "covers 1985 to 2024 but the fire window is 1984 to 2024.*misses 1984")
+  # Layer 109 states no coverage, so its check stops until the project lead decides.
+  expect_error(chk(fireFeatures("ecccFireHistory", "fire", 2022L), 2024L, sources = s),
+               "ecccFireHistory has no coverageStart/coverageEnd")
 })
 
 # A snapshot is one merged layer dated at its vintage: its coverage must be the
