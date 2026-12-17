@@ -126,15 +126,19 @@ test_that("adaptCLDFFootprint stops on an unmapped code, a type with no rule and
 
 test_that("adaptCLDFFootprint stops when a feature has a zone of influence but no priority", {
   v <- cldfFixture()
-  # SL is not ranked in App. B Table 3, so its rule has no priority.
-  v$T1_FCODE[1] <- "SL"
-  err <- tryCatch(adaptCLDFFootprint(v), error = conditionMessage)
+  rules <- data.table::copy(resolveZoiRules("bathurstCLDF", "plan"))
+  rules[type == "highway", priority := NA_real_]
+  err <- tryCatch(adaptCLDFFootprint(v, rules = rules), error = conditionMessage)
   expect_match(err, "zone of influence but no priority")
-  expect_match(err, "ilcCodeSL")
+  expect_match(err, "highway")
   expect_match(err, "cldfFootprint:11")
   # A zero zone of influence needs no priority.
   v$T1_ZOI[1] <- 0
-  expect_true(is.na(adaptCLDFFootprint(v)$overrides$priority[1]))
+  expect_true(is.na(adaptCLDFFootprint(v, rules = rules)$overrides$priority[1]))
+  # Nor does a type that never counts (countsStatus none).
+  v$T1_ZOI[1] <- 5000
+  rules[type == "highway", countsStatus := "none"]
+  expect_true(is.na(adaptCLDFFootprint(v, rules = rules)$overrides$priority[1]))
 })
 
 test_that("adaptILC adapts lines and areas", {
@@ -281,7 +285,8 @@ test_that("zoiRules priorities follow CLDF App. B Table 3", {
               "communication", "industrial", "misc", "winterRoad")
   expect_identical(zr$priority[match(ranked, zr$type)], as.double(1:18))
   expect_true(is.na(zr[type == "ilcCodeSL"]$priority))
-  expect_match(zr[type == "ilcCodeSL"]$evidence, "TODO")
+  expect_identical(zr[type == "ilcCodeSL"]$countsStatus, "none")
+  expect_match(zr[type == "ilcCodeSL"]$evidence, "[Cc]utline")
   expect_identical(zr$priority[match(c("culvert", "stagingArea", "fuelStorage"), zr$type)],
                    c(16, 16, 16))
   expect_identical(zr$zoiM[match(c("culvert", "stagingArea", "fuelStorage"), zr$type)],
@@ -373,4 +378,15 @@ test_that("validateRegistry rejects duplicate adapters and unknown defersToCodeC
   expect_error(validateRegistry("typeMaps", tm), "defersToCodeClass.*Highway Bridge")
   tm[sourceType == "Highway Bridge", defersToCodeClass := "road|linear"]
   expect_invisible(validateRegistry("typeMaps", tm))
+})
+
+test_that("adaptILC reads a cutline (FCODE SL): typed, kept, and not stopped for a priority", {
+  v <- ilcLinesFixture()
+  v$DisturbanceType[2] <- "Cutline"
+  v$FCODE[2] <- "SL"
+  v$ZOI[2] <- 500
+  out <- adaptILC(v)
+  expect_identical(out$features$attr$type[2], "ilcCodeSL")
+  expect_identical(out$features$attr$sourceType[2], "Cutline")
+  expect_identical(out$overrides$zoiM, 500)
 })

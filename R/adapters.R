@@ -551,7 +551,7 @@ checkIDs <- function(ids, field, caller) {
 
 # Stops when a feature has a zone of influence (> 0, from its override or its
 # type's rule) but no priority from either. An override's NA means "use the
-# rule".
+# rule". A type that never counts (countsStatus none) needs no priority.
 checkPriorities <- function(features, overrides, rules, caller) {
   a <- features$attr
   r <- match(a$type, rules$type)
@@ -560,7 +560,7 @@ checkPriorities <- function(features, overrides, rules, caller) {
   zoi <- ifelse(is.na(overrides$zoiM[o]), ruleZoi, overrides$zoiM[o])
   priority <- ifelse(is.na(overrides$priority[o]), rules$priority[r],
                      overrides$priority[o])
-  bad <- !is.na(zoi) & zoi > 0 & is.na(priority)
+  bad <- !is.na(zoi) & zoi > 0 & is.na(priority) & !neverCounts(rules$countsStatus[r])
   if (any(bad)) {
     stop(caller, ": features with a zone of influence but no priority (types ",
          idList(unique(a$type[bad])), "; featureIDs ", idList(a$featureID[bad]),

@@ -283,20 +283,26 @@ fcRows <- function(variant = "plan", framework = "bathurstCLDF") {
     metric = "totalDisturbanceKm2", value = 100, units = "km2",
     tier = NA_character_, calibrated = NA)
 }
-verifiedFw <- function() {
+# The shipped registry with the Bathurst method set (un)verified.
+bathurstFw <- function(verified) {
   fw <- data.table::copy(registry("frameworks"))
-  fw$methodVerified[fw$framework == "bathurstCLDF"] <- TRUE
+  fw$methodVerified[fw$framework == "bathurstCLDF"] <- verified
   fw
 }
 
 test_that("calibrated needs a verified method, the plan variant and a reference run", {
-  expect_false(any(registry("frameworks")$methodVerified))
-  fw <- verifiedFw()
+  # Only the Bathurst plan method is checked against its document so far.
+  shipped <- registry("frameworks")
+  expect_identical(shipped$framework[shipped$methodVerified], "bathurstCLDF")
+  expect_true(assignTier(fcRows(), role = "reference")$calibrated)
+  expect_false(assignTier(fcRows())$calibrated)
+  fw <- bathurstFw(TRUE)
   expect_false(assignTier(fcRows(), frameworks = fw, role = "forecast")$calibrated)
   expect_false(assignTier(fcRows(), frameworks = fw)$calibrated)
   expect_true(assignTier(fcRows(), frameworks = fw, role = "reference")$calibrated)
-  # Unverified, shipped: never calibrated.
-  expect_false(assignTier(fcRows(), role = "reference")$calibrated)
+  # Unverified: never calibrated.
+  expect_false(assignTier(fcRows(), frameworks = bathurstFw(FALSE),
+                          role = "reference")$calibrated)
   expect_error(assignTier(fcRows(), role = "other"), "role")
   # Plan only: a verified child variant is still not calibrated.
   child <- rbind(fw, data.table::data.table(
@@ -307,8 +313,6 @@ test_that("calibrated needs a verified method, the plan variant and a reference 
     source = NA_character_, evidence = "test"))
   out <- assignTier(rbind(fcRows(), fcRows("wider")), frameworks = child, role = "reference")
   expect_identical(out$calibrated, c(TRUE, FALSE))
-  expect_identical(registry("frameworks")$methodVerified,
-                   rep(FALSE, nrow(registry("frameworks"))))
 })
 
 test_that("streamSeed registers stream codes and withStream restores the RNG", {
