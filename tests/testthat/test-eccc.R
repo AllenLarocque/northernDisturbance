@@ -1,7 +1,6 @@
 # ECCC boreal framework (percent disturbed: human + uniform 500 m buffer, fire
 # in a 40-year window, union). Small in-memory fixtures in ESRI:102002; no
-# network. The eccc typeMaps rows are not shipped yet (they need a live read of
-# the GNWT layers), so tests supply their own.
+# network. Tests of the adapter supply their own eccc typeMaps rows.
 crs <- "ESRI:102002"
 rect <- function(x0, y0, x1, y1) {
   sprintf("POLYGON ((%s %s, %s %s, %s %s, %s %s, %s %s))", x0, y0, x1, y0,
@@ -18,7 +17,8 @@ linesFx <- function() {
                      "LINESTRING (0 0, 100 0)"), crs = crs)
   v$OBJECTID <- c(1L, 2L)
   v$Class <- c("RoadX", "RoadX")
-  v$HDYR <- c(1999L, NA)
+  v$HDYR <- "2020"
+  v$Year_added <- c(1999L, NA)
   v
 }
 polysFx <- function() {
@@ -26,7 +26,7 @@ polysFx <- function() {
   v$OBJECTID <- 7L
   v$Class <- "MineX"
   v$Year_added <- 2005L
-  v$HDYR <- 1990L
+  v$HDYR <- "2020"
   v
 }
 fireFx <- function(field = "FIRE_YR_PD", values = c("1985-1989", "2001-2024")) {
@@ -45,10 +45,10 @@ test_that("adaptECCC: human features get active status, Class types and years", 
   expect_true(all(a$status == "active"))
   expect_identical(a$type[a$featureID == "ecccHumanLines:1"], "allSeasonRoad")
   expect_identical(a$type[a$featureID == "ecccHumanPolys:7"], "mineActive")
-  # Year_added wins over HDYR where present; HDYR otherwise; NA stays NA.
+  # Year_added where present, else HDYR, the year of the mapping.
   expect_identical(a$yearOn[a$featureID == "ecccHumanPolys:7"], 2005L)
   expect_identical(a$yearOn[a$featureID == "ecccHumanLines:1"], 1999L)
-  expect_true(is.na(a$yearOn[a$featureID == "ecccHumanLines:2"]))
+  expect_identical(a$yearOn[a$featureID == "ecccHumanLines:2"], 2020L)
   expect_identical(unique(a$sourceType[a$source == "ecccHumanLines"]), "RoadX")
   expect_identical(nrow(out$overrides), 0L)
   expect_identical(names(out$overrides), names(northernDisturbance:::emptyOverrides()))
@@ -77,7 +77,7 @@ test_that("adaptECCC stops on unmapped labels, missing fields and no input", {
   expect_error(adaptECCC(lines = l, maps = ecccMaps()), "unmapped source labels.*Weird")
   l <- linesFx()
   l$HDYR <- NULL
-  expect_error(adaptECCC(lines = l, maps = ecccMaps()), "Year_added or HDYR")
+  expect_error(adaptECCC(lines = l, maps = ecccMaps()), "missing fields: HDYR")
   expect_error(adaptECCC(maps = ecccMaps()), "at least one")
   l <- linesFx()
   l$OBJECTID <- NULL
@@ -222,7 +222,7 @@ test_that("shipped registries: ECCC rows and the thresholds metric column", {
   r <- resolveZoiRules("ecccBoreal", "plan")
   expect_identical(r$zoiM[r$type == "fire"], 0)
   expect_true(all(r$zoiM[!r$type %in% c("fire", "fireSnapshot")] == 500))
-  expect_true(nrow(registry("typeMaps")[sourceFamily == "eccc"]) == 0L)
+  expect_gt(nrow(registry("typeMaps")[sourceFamily == "eccc"]), 0L)
 })
 
 test_that("frameworks registry rejects a bad fireTreatment", {
@@ -258,13 +258,13 @@ test_that("adaptECCC: yearOn falls back to HDYR per feature where Year_added is 
   p$OBJECTID <- c(1L, 2L)
   p$Class <- "MineX"
   p$Year_added <- c(NA, 2005L)
-  p$HDYR <- c(1990L, 1980L)
+  p$HDYR <- 2020L
   a <- adaptECCC(polys = p, maps = ecccMaps())$features$attr
-  expect_identical(a$yearOn[order(a$featureID)], c(1990L, 2005L))
-  # Only Year_added in the layer: NA stays NA.
-  p$HDYR <- NULL
+  expect_identical(a$yearOn[order(a$featureID)], c(2020L, 2005L))
+  # No Year_added in the layer: every feature has the year of the mapping.
+  p$Year_added <- NULL
   a <- adaptECCC(polys = p, maps = ecccMaps())$features$attr
-  expect_identical(a$yearOn[order(a$featureID)], c(NA_integer_, 2005L))
+  expect_identical(a$yearOn[order(a$featureID)], c(2020L, 2020L))
 })
 
 test_that("uniform:M must equal the rules' zone width; rule formats are checked", {

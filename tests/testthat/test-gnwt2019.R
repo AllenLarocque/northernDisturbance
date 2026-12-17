@@ -93,8 +93,8 @@ test_that("gnwtBoreal2019 method fields are those the document states", {
   expect_identical(m$bufferRule, "uniform:500")
   expect_identical(m$mergeRule, "unionFire")
   expect_identical(m$fireTreatment, "merged:41")
-  # The document names no inventory this registry holds: empty, so unverified.
-  expect_true(is.na(m$countsInventories))
+  # The document names no inventory this registry holds: the project lead's choice, so unverified.
+  expect_identical(m$countsInventories, "ecccHuman2020|ilcAfterECCC|ilc|ecccFireAnnual")
   expect_false(m$methodVerified)
 })
 
@@ -205,13 +205,7 @@ featuresFx <- function(fireOn) {
     featureID = f$featureID, type = "fire", status = "active", yearOn = fireOn,
     origin = "observed", source = "ecccFireHistory"), f)
 }
-# The shipped row leaves countsInventories empty; a run must name them.
-withInventories <- function() {
-  registry("frameworks", overrides = data.frame(
-    framework = "gnwtBoreal2019", variant = "plan",
-    countsInventories = "ecccHuman2020|ecccFireAnnual"))
-}
-metricsFx <- function(framework, units, fireOn = 2000L, frameworks = withInventories()) {
+metricsFx <- function(framework, units, fireOn = 2000L, frameworks = registry("frameworks")) {
   z <- buildInfluence(featuresFx(fireOn), framework = framework, variant = "plan", year = 2017L,
                       sources = fireTestSources(), frameworks = frameworks)
   unitMetrics(z, units, framework, "plan", 2017L, run = "t", frameworks = frameworks)
@@ -223,7 +217,7 @@ test_that("one run, two frameworks: ECCC tiers NT1 total only, GNWT both metrics
   nt1$unit <- "NT1"
   m <- rbind(metricsFx("ecccBoreal", nt1), metricsFx("ecccBoreal", reg),
              metricsFx("gnwtBoreal2019", reg[reg$unit != "Yukon"]))
-  out <- assignTier(m, frameworks = withInventories(), units = nt1Units())
+  out <- assignTier(m, frameworks = registry("frameworks"), units = nt1Units())
   tiered <- out[!is.na(tier)]
   expect_setequal(
     unique(tiered[framework == "ecccBoreal", paste(unit, metric)]), "NT1 totalDisturbedPct")
@@ -257,7 +251,7 @@ test_that("fire window: a fire F-40 counts for GNWT (1977-2017), F-41 does not",
   expect_identical(fire("ecccBoreal", 1977L), 0)
 })
 
-test_that("as shipped, gnwtBoreal2019 stops until its inventories are decided", {
-  expect_error(metricsFx("gnwtBoreal2019", regionsFx()[3], frameworks = registry("frameworks")),
-               "gnwtBoreal2019.*countsInventories")
+test_that("as shipped, gnwtBoreal2019 runs on ECCC human disturbance and yearly fire", {
+  m <- metricsFx("gnwtBoreal2019", regionsFx()[3], frameworks = registry("frameworks"))
+  expect_equal(m[metric == "totalDisturbedPct"]$value, 7 + pi / 4, tolerance = 1e-3)
 })

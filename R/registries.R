@@ -396,18 +396,15 @@ validateRegistry <- function(name, dt, unitSets = NULL, .partial = FALSE) {
            idList(vapply(bad, function(i) paste0(i, " in ", paste(grpOf[[i]], collapse = " and ")),
                          "")))
     }
-    # The shipped fire layers describe the same fire: when both are present
-    # they stay in distinct inventories of one coverage group, so no override
-    # lets both count.
-    msg <- shippedFirePairProblem(si)
+    # No override lets two shipped alternatives count together.
+    msg <- shippedInventoryProblem(si)
     if (!is.null(msg)) fail(msg)
-    # Coverage of a fire source is a range of real years.
+    # Coverage is a range of real years.
     b <- yearBounds()
     for (col in c("coverageStart", "coverageEnd")) {
-      bad <- !is.na(dt$fireKind) & !is.na(dt[[col]]) &
-        (dt[[col]] < b[1] | dt[[col]] > b[2])
+      bad <- !is.na(dt[[col]]) & (dt[[col]] < b[1] | dt[[col]] > b[2])
       if (any(bad)) {
-        fail(col, " of a fire source must be a year from ", b[1], " to ", b[2], ": ",
+        fail(col, " must be a year from ", b[1], " to ", b[2], ": ",
              idList(paste0(key[bad], " = ", dt[[col]][bad])))
       }
     }
@@ -838,16 +835,26 @@ fireSourceTriples <- data.frame(
   adapter = c("adaptECCC:fire", "adaptECCCFireHistory:fire"),
   fireKind = c("snapshot", "annual"), stringsAsFactors = FALSE)
 
-# NULL, or why the shipped fire layers (when both are present) are not in
-# distinct inventories of one coverage group. si: sourceInventories().
-shippedFirePairProblem <- function(si) {
-  fk <- si[si$sourceKey %in% fireSourceTriples$sourceKey, , drop = FALSE]
-  if (nrow(fk) == nrow(fireSourceTriples) &&
-      (length(unique(fk$inventory)) < nrow(fk) || length(unique(fk$coverageGroup)) > 1L)) {
-    return(paste0("the shipped fire sources ", idList(fireSourceTriples$sourceKey),
-                  " must stay in distinct inventories of one coverageGroup (they describe ",
-                  "the same fire): ",
-                  idList(paste0(fk$sourceKey, " = ", fk$inventory, " / ", fk$coverageGroup))))
+# The inventory of each shipped disturbance source. The inventories of one set
+# describe the same ground (human) or the same fire, so only one may count.
+shippedInventories <- list(
+  human = c(cldfFootprint = "cldf2019", ilcLines = "ilc", ilcAreas = "ilc",
+            ecccHumanLines = "ecccHuman2020", ecccHumanPolys = "ecccHuman2020"),
+  supplement = c(ilcLinesAfterECCC = "ilcAfterECCC", ilcAreasAfterECCC = "ilcAfterECCC"),
+  fire = c(ecccFire40 = "ecccFireSnapshot", ecccFireHistory = "ecccFireAnnual"))
+
+# NULL, or why a shipped source (of those present) is not in its inventory, or
+# the sources of one set are not in one coverage group. si: sourceInventories().
+shippedInventoryProblem <- function(si) {
+  for (set in names(shippedInventories)) {
+    want <- shippedInventories[[set]]
+    d <- si[si$sourceKey %in% names(want), , drop = FALSE]
+    if (any(d$inventory != want[d$sourceKey]) || length(unique(d$coverageGroup)) > 1L) {
+      return(paste0("the shipped ", set, " sources must keep their inventories (",
+                    paste0(names(want), " = ", want, collapse = ", "),
+                    ") and stay in one coverageGroup, so that alternatives never count together: ",
+                    paste0(d$sourceKey, " = ", d$inventory, " / ", d$coverageGroup, collapse = ", ")))
+    }
   }
   NULL
 }
