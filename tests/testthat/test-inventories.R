@@ -47,10 +47,10 @@ test_that("shipped registries carry inventory, coverageGroup and the counted set
   s <- registry("sources")
   si <- northernDisturbance:::sourceInventories(s)
   pick <- function(k) as.list(si[si$sourceKey == k, c("inventory", "coverageGroup")])
-  expect_identical(pick("cldfFootprint"), list(inventory = "cldf2019", coverageGroup = "bathurstNT"))
-  expect_identical(pick("ilcLines"), list(inventory = "ilc", coverageGroup = "bathurstNT"))
-  expect_identical(pick("ilcAreas"), list(inventory = "ilc", coverageGroup = "bathurstNT"))
-  expect_identical(pick("ecccHumanPolys"), list(inventory = "ecccHuman2020", coverageGroup = "ecccHuman"))
+  expect_identical(pick("cldfFootprint"), list(inventory = "cldf2019", coverageGroup = "humanNT"))
+  expect_identical(pick("ilcLines"), list(inventory = "ilc", coverageGroup = "humanNT"))
+  expect_identical(pick("ilcAreas"), list(inventory = "ilc", coverageGroup = "humanNT"))
+  expect_identical(pick("ecccHumanPolys"), list(inventory = "ecccHuman2020", coverageGroup = "humanNT"))
   expect_identical(pick("ecccFire40"), list(inventory = "ecccFireSnapshot", coverageGroup = "ecccFire"))
   expect_identical(pick("ecccFireHistory"), list(inventory = "ecccFireAnnual", coverageGroup = "ecccFire"))
   # Defaults: the inventory is the source key, the group is the inventory.
@@ -59,7 +59,7 @@ test_that("shipped registries carry inventory, coverageGroup and the counted set
   expect_identical(m$countsInventories, "cldf2019|ilc")
   expect_identical(m$countsOrigins, "simulated|scenario")
   m <- frameworkMethod("ecccBoreal", "plan")
-  expect_identical(m$countsInventories, "ecccHuman2020|ecccFireSnapshot|ecccFireAnnual")
+  expect_identical(m$countsInventories, "ecccHuman2020|ilcAfterECCC|ilc|ecccFireSnapshot|ecccFireAnnual")
   # An inventory in two groups, and malformed lists, are refused.
   bad <- data.table::copy(s)
   bad[sourceKey == "ilcAreas", coverageGroup := "other"]
@@ -89,14 +89,14 @@ test_that("a child variant with empty countsInventories inherits the parent's", 
   expect_identical(frameworkMethod("bathurstCLDF", "child", fw)$countsInventories, "ilc")
 })
 
-test_that("ILC and ECCC mineActive 50 km apart: each framework counts only its inventory", {
-  x <- invFeats(c(0, 50000), source = c("ilcAreas", "ecccHumanPolys"))
-  ilcOnly <- bi2(invFeats(0, "ilcAreas"), "bathurstCLDF")
+test_that("CLDF and ECCC mineActive 50 km apart: each framework counts only its inventory", {
+  x <- invFeats(c(0, 50000), source = c("cldfFootprint", "ecccHumanPolys"))
+  cldfOnly <- bi2(invFeats(0, "cldfFootprint"), "bathurstCLDF")
   ecccOnly <- bi2(invFeats(50000, "ecccHumanPolys"), "ecccBoreal")
   expect_message(cl <- bi2(x, "bathurstCLDF"), "not counted.*inventory ecccHuman2020 \\(1\\)")
-  expect_equal(sum(cl$area_m2), sum(ilcOnly$area_m2))
+  expect_equal(sum(cl$area_m2), sum(cldfOnly$area_m2))
   expect_equal(sum(cl$area_m2), invArea(0, "ilcAreas", 14000), tolerance = 1e-6)
-  expect_message(ec <- bi2(x, "ecccBoreal"), "inventory ilc \\(1\\)")
+  expect_message(ec <- bi2(x, "ecccBoreal"), "inventory cldf2019 \\(1\\)")
   expect_equal(sum(ec$area_m2), sum(ecccOnly$area_m2))
   expect_equal(sum(ec$area_m2), invArea(50000, "ecccHumanPolys", 500), tolerance = 1e-6)
   expect_gt(sum(cl$area_m2), sum(ec$area_m2))
@@ -104,9 +104,9 @@ test_that("ILC and ECCC mineActive 50 km apart: each framework counts only its i
 
 test_that("alternatives of one coverage group are refused, naming both", {
   fp <- invFeats(c(0, 50000), source = c("cldfFootprint", "ilcAreas"))
-  expect_error(bi2(fp, "bathurstCLDF"), "bathurstNT holds inventories cldf2019 and ilc")
+  expect_error(bi2(fp, "bathurstCLDF"), "humanNT holds inventories cldf2019 and ilc")
   expect_error(checkInventories(fp, "bathurstCLDF", "plan", invFrameworks(), invSources()),
-               "coverage group bathurstNT holds inventories cldf2019 and ilc")
+               "coverage group humanNT holds inventories cldf2019 and ilc")
   # Both ECCC fire layers: two inventories of group ecccFire under one framework.
   fire <- invFeats(c(0, 5000), source = c("ecccFire40", "ecccFireHistory"),
                    type = "wildfire", yearOn = 2015L)
@@ -152,7 +152,7 @@ test_that("simulated and scenario features count under every framework; unknown 
                                       invSources())$attr$featureID, "g1")
   }
   # A simulated feature next to an observed one of an alternative inventory.
-  mix <- invFeats(c(0, 50000), source = c("ilcAreas", NA), origin = c("observed", "simulated"))
+  mix <- invFeats(c(0, 50000), source = c("cldfFootprint", NA), origin = c("observed", "simulated"))
   expect_equal(nrow(checkInventories(mix, "ecccBoreal", "plan", invFrameworks(),
                                      invSources())$attr), 1L)
   unk <- invFeats(c(0, 50000), source = c("ilcAreas", "unknownSrc"))
