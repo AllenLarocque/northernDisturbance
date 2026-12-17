@@ -202,7 +202,9 @@ test_that("a non-NA override priority that differs from its type's stops", {
 
 test_that("a feature whose type has no rule stops, naming the types", {
   x <- feats(c(sq(0), sq(1000)), type = c("trail", "forestry"))
-  expect_error(bi(x), "no zoiRules row.*(trail|forestry)")
+  rules <- registry("zoiRules")
+  rules <- rules[!(rules$framework == "bathurstCLDF" & rules$type %in% c("trail", "forestry"))]
+  expect_error(bi(x, rules = rules), "no zoiRules row.*(trail|forestry)")
 })
 
 test_that("a type with a zone but no priority stops", {
@@ -396,4 +398,21 @@ test_that("a child variant inherits none unless it lists its own row", {
   b <- terra::buffer(terra::vect("LINESTRING (0 110000, 10000 110000)", crs = crs), 504,
                      quadsegs = q)
   expect_equal(out$area_m2[2], area(b), tolerance = 1e-6)
+})
+
+test_that("dropping uncounted features keeps overrides and types aligned", {
+  # An uncounted feature first, then two counting ones with overrides; f3
+  # becomes a camp in 2015, so from then on its override no longer applies.
+  x <- feats(c(sq(0), sq(1e5), sq(2e5)), type = c("ilcCodeSL", "settlement", "quarry"))
+  x <- setStatus(x, "f3", "active", 2015L, type = "camp", source = "test")
+  o <- ov(c("f1", "f2", "f3"), c(500, 123, 250))
+  zone <- function(x0, d) {
+    area(terra::buffer(terra::vect(sq(x0), crs = crs), d, quadsegs = q))
+  }
+  before <- suppressMessages(bi(x, overrides = o, year = 2014L))
+  expect_identical(before$type, c("settlement", "quarry"))
+  expect_equal(before$area_m2, c(zone(1e5, 123), zone(2e5, 250)), tolerance = 1e-6)
+  after <- suppressMessages(bi(x, overrides = o, year = 2015L))
+  expect_identical(after$type, c("settlement", "camp"))
+  expect_equal(after$area_m2, c(zone(1e5, 123), zone(2e5, 5000)), tolerance = 1e-6)
 })

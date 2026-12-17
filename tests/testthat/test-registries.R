@@ -66,6 +66,8 @@ test_that("seeded rows hold the agreed values, with NA for empty fields", {
   expect_match(row$source, "ISBN 978-0-7708-0267-7")
   expect_match(row$evidence, "Appendix B")
   expect_no_match(row$evidence, "FALSE|TODO|Assumption")
+  # App. B names storage, not fuel storage: the mapping is the package's.
+  expect_match(row$evidence, "[Ff]uel storage.*by analogy")
   expect_identical(row$metric, "areaUnionKm2")
 
   src <- registry("sources")
