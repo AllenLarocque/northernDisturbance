@@ -123,11 +123,12 @@ adaptCLDFFootprint <- function(v, maps = registry("typeMaps"),
 #'   [adaptCLDFFootprint()]. Overrides (framework `bathurstCLDF`, variant
 #'   `plan`) carry the line `ZOI` where it is not `NA`. Their `priority` is
 #'   always `NA`: the ILC `Priority` field is GNWT's own scale, so the
-#'   priority of the feature's type rule (App. B Table 3) applies instead.
+#'   priority comes from the feature's type rule instead, if the type counts
+#'   (a `countsStatus` `none` rule needs no priority).
 #'   Stops on missing fields, a missing or empty `UID`, unmapped labels or
 #'   codes, lines whose `FCODE` and `DisturbanceType` give different types
-#'   (naming their UIDs), and features with a zone of influence but no
-#'   priority from either their override or their type's rule.
+#'   (naming their UIDs), and features of a counting type with a zone of
+#'   influence but no priority from either their override or their type's rule.
 #' @export
 adaptILC <- function(lines = NULL, areas = NULL, maps = registry("typeMaps"),
                      sources = registry("sources"),
@@ -169,8 +170,8 @@ adaptILC <- function(lines = NULL, areas = NULL, maps = registry("typeMaps"),
       zoiM = as.double(d$ZOI[has]), priority = NA_real_,
       source = rep(sourceUrl("ilcLines", sources), sum(has)),
       evidence = rep(paste("zoiM from attribute ZOI of the ILC line; priority NA on purpose:",
-                           "the ILC Priority attribute is GNWT's own scale, so the type rule's",
-                           "priority (CLDF App. B Table 3) applies"), sum(has))
+                           "the ILC Priority attribute is GNWT's own scale. Any priority comes",
+                           "from the type's zoiRules row, if it has one"), sum(has))
     )
   }
   if (!is.null(areas)) {

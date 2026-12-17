@@ -391,6 +391,9 @@ test_that("adaptILC reads a cutline (FCODE SL): typed, kept, and not stopped for
   expect_identical(out$features$attr$type[2], "ilcCodeSL")
   expect_identical(out$features$attr$sourceType[2], "Cutline")
   expect_identical(out$overrides$zoiM, 500)
+  # SL has no rank in App. B Table 3: the override must not claim one.
+  expect_no_match(out$overrides$evidence, "Table 3")
+  expect_match(out$overrides$evidence, "type's zoiRules row, if it has one")
 })
 
 # Every DisturbanceType / FCODE pair of ILC layer 213 and every label of layer
