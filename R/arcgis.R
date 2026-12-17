@@ -27,6 +27,31 @@
 #' re-written, with numbers kept to full double precision. A layer in which no
 #' record has geometry is an error.
 #'
+#' Requests the server cannot answer. A response can be too large to send, for a
+#' page of many records or for one record with very many vertices (layer 109,
+#' `ecccFireHistory`, holds both). So when a page fails (HTTP 5xx, no answer in time, an
+#' ArcGIS error of 500 or more, or a body that is not JSON):
+#' * a page of several records is split in four, and the parts again, down to
+#'   single records; the pages after it start at the size that worked. A page
+#'   that can be split gets one attempt of 60 seconds (if `fetch` has `retries`
+#'   and `timeout` arguments, as [arcgisFetch()] has);
+#' * a single record that fails with all the attempts of `fetch` is asked with
+#'   its coordinates rounded (`geometryPrecision`) to 8, then 7, then 6
+#'   decimals of a degree. That moves a vertex by less than 1 mm, 1 cm and
+#'   10 cm. A message gives the record's object ID, the decimals and the
+#'   largest shift. No other record is rounded;
+#' * a record that still fails stops the call, naming it.
+#' A request the server refuses (HTTP 4xx, an ArcGIS error below 500) stops the
+#' call at once.
+#'
+#' Positions: the server projects to longitude/latitude, and terra back to
+#' `crs`. The two steps do not use the same NAD83 to WGS 84 shift, so a layer
+#' stored in `ESRI:102002` comes out about 1.27 m from its stored position
+#' (measured 2026-12-17 on five layers of the sources registry: 0.74 m west,
+#' 1.03 m north, the same for lines and polygons). Positions of such layers
+#' relative to each other, and areas, are not affected. Reading the stored
+#' coordinates would need `f=json`: GeoJSON is sent in longitude/latitude only.
+#'
 #' Column types come from the layer metadata's `fields`, not from what GDAL
 #' guesses page by page: integer for `esriFieldTypeOID`, `SmallInteger` and
 #' `Integer`; numeric for `Double` and `Single`; character for `String`,
@@ -46,7 +71,8 @@
 #'   short).
 #' @param fetch A function `fetch(url, query)` returning the response body as
 #'   text, where `query` is a named list of query parameters; see
-#'   [arcgisFetch()]. Replaceable for tests.
+#'   [arcgisFetch()]. Replaceable for tests. A failure of the server is an
+#'   error of class `arcgisServerFailure` or an error body.
 #' @return `destfile`, invisibly.
 #' @export
 arcgisLayer <- function(url, destfile, where = "1=1", outFields = "*",
@@ -85,34 +111,9 @@ arcgisLayer <- function(url, destfile, where = "1=1", outFields = "*",
   pageDir <- tempfile("arcgisPages")
   dir.create(pageDir)
   on.exit(unlink(pageDir, recursive = TRUE), add = TRUE)
-  offsets <- seq(0L, count - 1L, by = pageSize)
-  read <- lapply(offsets, function(off) {
-    txt <- fetch(queryUrl, list(
-      where = where, outFields = outFields, orderByFields = oid,
-      resultOffset = as.character(off), resultRecordCount = as.character(pageSize),
-      # TODO: outSR = 4326 makes the server project from its native CRS
-      # (ESRI:102002 for GNWT) and terra project back. If the two apply
-      # different NAD83-WGS84 transformations, features shift by up to a few
-      # metres. Requesting the native CRS avoids the round trip; check it
-      # against the live server (down with HTTP 504 since 2026-12-10).
-      returnGeometry = "true", outSR = "4326", f = "geojson"))
-    body <- arcgisCheckBody(txt)
-    if (!is.list(body$features)) {
-      fail("page at offset ", off, " has no \"features\" list")
-    }
-    # Records without geometry never reach terra: see dropEmptyGeometry().
-    split <- dropEmptyGeometry(body, oid, off)
-    if (!length(split$body$features)) {
-      return(list(vect = NULL, empty = split$empty))
-    }
-    if (length(split$empty)) txt <- pageJson(split$body)
-    pageFile <- file.path(pageDir, paste0("page", off, ".geojson"))
-    writeLines(txt, pageFile, useBytes = TRUE)
-    # DATE_AS_STRING: keep GDAL from guessing dates from text; types are set
-    # from the layer metadata in combinePages().
-    list(vect = terra::vect(pageFile, opts = "DATE_AS_STRING=YES"),
-         empty = split$empty)
-  })
+  read <- readPages(fetch, queryUrl, count, pageSize, pageDir, oid,
+                    list(where = where, outFields = outFields, orderByFields = oid,
+                         outSR = "4326"), fail)
   pages <- Filter(Negate(is.null), lapply(read, `[[`, "vect"))
   emptyIds <- unlist(lapply(read, `[[`, "empty"), use.names = FALSE)
   nEmpty <- length(emptyIds)
@@ -132,6 +133,111 @@ arcgisLayer <- function(url, destfile, where = "1=1", outFields = "*",
   v <- terra::project(v, crs)
   writeVectorAtomic(v, destfile)
   invisible(destfile)
+}
+
+# Seconds allowed for a page that can still be split. The largest pages that
+# come through (about 32 MB) take about 25 s; a failure takes 105 s or more.
+splitPageTimeout <- 60
+# Decimals of a degree tried, in this order, for a record that fails alone.
+coordinateDecimals <- c(8L, 7L, 6L)
+
+# Reads records 1 to `count` in pages of at most `pageSize`, splitting a page
+# the server cannot answer (see arcgisLayer()). `params` are the query
+# parameters common to every page. Returns a list of readPage() results in
+# record order.
+readPages <- function(fetch, queryUrl, count, pageSize, pageDir, oid, params, fail) {
+  ask <- function(off, n, ..., quick = FALSE) {
+    query <- c(params, list(resultOffset = as.character(off),
+                            resultRecordCount = as.character(n)), list(...))
+    opts <- if (quick) {
+      o <- list(timeout = splitPageTimeout, retries = 0)
+      o[names(o) %in% names(formals(fetch))]
+    }
+    do.call(fetch, c(list(queryUrl, query), opts))
+  }
+  page <- function(off, n, ...) {
+    readPage(ask(off, n, returnGeometry = "true", f = "geojson", ...),
+             off, n, pageDir, oid, fail)
+  }
+  largest <- 0L  # the largest page read so far in the current range
+  readRange <- function(off, n) {
+    if (n == 1L) {
+      out <- list(readRecord(off, page, ask, oid, fail))
+      largest <<- max(largest, 1L)
+      return(out)
+    }
+    out <- tryCatch(page(off, n, quick = TRUE), arcgisServerFailure = function(e) NULL)
+    if (!is.null(out)) {
+      largest <<- max(largest, n)
+      return(list(out))
+    }
+    step <- as.integer(ceiling(n / 4))
+    starts <- seq(0L, n - 1L, by = step)
+    do.call(c, lapply(starts, function(s) readRange(off + s, min(step, n - s))))
+  }
+  out <- list()
+  off <- 0L
+  size <- pageSize
+  while (off < count) {
+    n <- min(size, count - off)
+    largest <- 0L
+    out <- c(out, readRange(off, n))
+    off <- off + n
+    if (largest < n) size <- largest
+  }
+  out
+}
+
+# One page's text as list(vect = its features with geometry, or NULL; empty =
+# the IDs of its records without).
+readPage <- function(txt, off, n, pageDir, oid, fail) {
+  body <- arcgisCheckBody(txt)
+  if (!is.list(body$features)) {
+    fail("page at offset ", off, " has no \"features\" list")
+  }
+  # Records without geometry never reach terra: see dropEmptyGeometry().
+  split <- dropEmptyGeometry(body, oid, off)
+  if (!length(split$body$features)) {
+    return(list(vect = NULL, empty = split$empty))
+  }
+  if (length(split$empty)) txt <- pageJson(split$body)
+  pageFile <- file.path(pageDir, paste0("page", off, "_", n, ".geojson"))
+  writeLines(txt, pageFile, useBytes = TRUE)
+  # DATE_AS_STRING: keep GDAL from guessing dates from text; types are set
+  # from the layer metadata in combinePages().
+  list(vect = terra::vect(pageFile, opts = "DATE_AS_STRING=YES"), empty = split$empty)
+}
+
+# The record at offset `off`, at full precision if the server can, else with
+# rounded coordinates and a message. `page` and `ask` are those of readPages().
+readRecord <- function(off, page, ask, oid, fail) {
+  err <- NULL
+  get <- function(...) {
+    tryCatch(page(off, 1L, ...), arcgisServerFailure = function(e) {
+      err <<- e
+      NULL
+    })
+  }
+  out <- get()
+  if (!is.null(out)) return(out)
+  # Its ID, asked without the geometry the server fails on.
+  id <- tryCatch({
+    b <- arcgisCheckBody(ask(off, 1L, returnGeometry = "false", f = "json"))
+    format(b$features[[1L]]$attributes[[oid]], scientific = FALSE)
+  }, error = function(e) paste0("(unknown: record ", off + 1L, " in ", oid, " order)"))
+  for (digits in coordinateDecimals) {
+    out <- get(geometryPrecision = as.character(digits))
+    if (is.null(out)) next
+    # Rounding moves each coordinate by at most half a unit; a degree is at
+    # most 111.7 km.
+    shift <- sqrt(2) * 0.5 * 10^-digits * 111700
+    message("arcgisLayer: the server cannot send ", oid, " ", id, " at full coordinate ",
+            "precision; read with ", digits, " decimals of a degree, which moves its ",
+            "vertices by less than ", format(signif(shift, 2), scientific = FALSE), " m")
+    return(out)
+  }
+  fail("the server cannot send ", oid, " ", id, ", not even with ", digits,
+       " decimals of a degree: ", conditionMessage(err))
 }
 
 # Splits a parsed GeoJSON page (as from arcgisCheckBody()) into the features
@@ -231,6 +337,10 @@ esriFieldTypes <- function(fields) {
 #' query timeout, that way). It stops without retrying on any other status
 #' than 200 (such as 4xx) or on a body error with a code below 500.
 #'
+#' A failure of the server (after the retries), or a body that is not JSON (a
+#' server can send an HTML error page with HTTP 200), is an error of class
+#' `arcgisServerFailure`; [arcgisLayer()] then asks for less.
+#'
 #' @param url Request URL, without a query string.
 #' @param query Named list of query parameters, each a single non-`NA` value
 #'   (URL-encoded here).
@@ -260,17 +370,30 @@ arcgisFetch <- function(url, query = list(), timeout = 300, retries = 3,
   }
   tries <- if (attempt) paste0(", after ", attempt + 1L, " attempts") else ""
   if (inherits(res, "error")) {
-    stop("arcgisFetch: request failed: ", conditionMessage(res), " (", url, tries,
-         ")", call. = FALSE)
+    arcgisServerFailure("arcgisFetch: request failed: ", conditionMessage(res), " (",
+                        url, tries, ")")
   }
   if (res$status_code != 200L) {
-    stop("arcgisFetch: HTTP ", res$status_code, " (", url, tries, ")", call. = FALSE)
+    arcgisStatusError(res$status_code, url, tries)
   }
   txt <- responseText(res)
   tryCatch(arcgisCheckBody(txt), error = function(e) {
-    stop(conditionMessage(e), tries, call. = FALSE)
+    e$message <- paste0(conditionMessage(e), tries)
+    stop(e)  # keeps its class
   })
   txt
+}
+
+# An error saying that the server failed, as opposed to refusing the request.
+arcgisServerFailure <- function(...) {
+  stop(structure(class = c("arcgisServerFailure", "error", "condition"),
+                 list(message = paste0(...), call = NULL)))
+}
+
+# The error for an HTTP status other than 200: 5xx is a failure of the server.
+arcgisStatusError <- function(status, url, tries) {
+  err <- if (status >= 500L) arcgisServerFailure else function(...) stop(..., call. = FALSE)
+  err("arcgisFetch: HTTP ", status, " (", url, tries, ")")
 }
 
 responseText <- function(res) {
@@ -317,17 +440,21 @@ arcgisRequest <- function(url, timeout) {
 }
 
 # Stops if txt is not JSON or has a top-level "error"; returns the parsed body.
+# Not JSON, or an error code of 500 or more, is a failure of the server.
 arcgisCheckBody <- function(txt) {
   force(txt)  # a failing fetch() must error here, not inside the tryCatch below
   body <- tryCatch(jsonlite::parse_json(txt, simplifyVector = FALSE),
                    error = function(e) {
-                     stop("ArcGIS response is not JSON: ", substr(txt, 1, 200),
-                          call. = FALSE)
+                     arcgisServerFailure("ArcGIS response is not JSON: ",
+                                         substr(txt, 1, 200))
                    })
   if (is.list(body) && !is.null(names(body)) && "error" %in% names(body)) {
     e <- body$error
-    stop("ArcGIS error ", paste(e$code, collapse = ""), ": ",
-         paste(c(e$message, unlist(e$details)), collapse = "; "), call. = FALSE)
+    code <- suppressWarnings(as.integer(e$code[1]))
+    err <- if (isTRUE(code >= 500L)) arcgisServerFailure else
+      function(...) stop(..., call. = FALSE)
+    err("ArcGIS error ", paste(e$code, collapse = ""), ": ",
+        paste(c(e$message, unlist(e$details)), collapse = "; "))
   }
   invisible(body)
 }

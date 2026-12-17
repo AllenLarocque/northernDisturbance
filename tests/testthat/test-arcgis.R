@@ -657,3 +657,184 @@ test_that("getSourceLayer reads a local file with no empty record as before", {
   out <- getSourceLayer("cldfRAA", tempdir(), overrides = list(sources = src))
   expect_equal(nrow(out), 3L)
 })
+
+# Pages and records the server cannot answer because the response is too large,
+# as for layer 109 (ecccFireHistory).
+
+# A server that fails on a page of more than `maxOk` records, and on any page
+# holding a record of `heavy` (a named vector: OBJECTID = the most decimals it
+# can be asked with; -1 = never). `failure` is the body it answers with, or a
+# function that signals the failure. Features are points with 17 digits that
+# are rounded when geometryPrecision is given, as ArcGIS does.
+heavyFetch <- function(count, maxOk = Inf, heavy = numeric(0),
+                       failure = '{"error":{"code":500,"message":"too big"}}',
+                       env = new.env(), empty = integer(0)) {
+  env$calls <- list()
+  function(url, query) {
+    env$calls[[length(env$calls) + 1L]] <- query
+    if (identical(url, fakeLayerUrl)) {
+      return(paste0('{"objectIdField":"OBJECTID","maxRecordCount":1000,"fields":[',
+                    '{"name":"OBJECTID","type":"esriFieldTypeOID"}]}'))
+    }
+    if (identical(query$returnCountOnly, "true")) return(sprintf('{"count":%d}', count))
+    off <- as.integer(query$resultOffset)
+    n <- as.integer(query$resultRecordCount)
+    ids <- 100L + seq_len(count)
+    ids <- ids[seq_len(count) > off & seq_len(count) <= off + n]
+    if (identical(query$returnGeometry, "false")) {
+      return(sprintf('{"features":[{"attributes":{"OBJECTID":%d}}]}', ids[1]))
+    }
+    digits <- if (is.null(query$geometryPrecision)) 17 else as.numeric(query$geometryPrecision)
+    limit <- heavy[as.character(ids)]
+    if (length(ids) > maxOk || any(digits > limit, na.rm = TRUE)) {
+      return(if (is.function(failure)) failure() else failure)
+    }
+    feats <- vapply(ids, function(i) {
+      xy <- round(c(-115 + i / 1000 + 0.1234567891234, 62.1234567891234), digits)
+      geom <- if (i %in% empty) "null" else
+        sprintf('{"type":"Point","coordinates":[%.15g,%.15g]}', xy[1], xy[2])
+      sprintf('{"type":"Feature","id":%d,"geometry":%s,"properties":{"OBJECTID":%d}}',
+              i, geom, i)
+    }, character(1))
+    paste0('{"type":"FeatureCollection","features":[', paste(feats, collapse = ","), "]}")
+  }
+}
+
+geomCalls <- function(env) {
+  Filter(function(q) identical(q$returnGeometry, "true"), env$calls)
+}
+lonlat <- function(v) terra::crds(terra::project(v, "EPSG:4326"))
+
+test_that("a page the server cannot answer is split until its parts are read", {
+  env <- new.env()
+  dest <- withr::local_tempfile(fileext = ".gpkg")
+  expect_no_message(arcgisLayer(fakeLayerUrl, dest, pageSize = 40,
+                                fetch = heavyFetch(100, maxOk = 10, env = env)))
+  expect_identical(readBack(dest)$OBJECTID, 101:200)  # all, once, in order
+  q <- geomCalls(env)
+  # Full precision is never given up for a page that can be split.
+  expect_true(all(vapply(q, function(x) is.null(x$geometryPrecision), logical(1))))
+  # One failing page; the pages after it start at the size that worked.
+  sizes <- as.integer(vapply(q, `[[`, "", "resultRecordCount"))
+  expect_identical(sizes, c(40L, rep(10L, 10L)))
+})
+
+test_that("a record that fails alone is asked with rounded coordinates, and reported", {
+  env <- new.env()
+  dest <- withr::local_tempfile(fileext = ".gpkg")
+  full <- withr::local_tempfile(fileext = ".gpkg")
+  arcgisLayer(fakeLayerUrl, full, fetch = heavyFetch(30))
+  msgs <- testthat::capture_messages(
+    arcgisLayer(fakeLayerUrl, dest, pageSize = 30,
+                fetch = heavyFetch(30, heavy = c("117" = 8), env = env)))
+  expect_length(msgs, 1L)
+  expect_match(msgs, "OBJECTID 117")
+  expect_match(msgs, "8 decimals")
+  expect_match(msgs, "less than 0.00079 m", fixed = TRUE)
+  v <- readBack(dest)
+  expect_identical(v$OBJECTID, 101:130)
+  # Only that record is rounded; the others are what the server has.
+  a <- terra::crds(v); b <- terra::crds(readBack(full))
+  expect_identical(a[-17, ], b[-17, ])
+  shift <- sqrt(sum((a[17, ] - b[17, ])^2))
+  expect_gt(shift, 0)
+  expect_lt(shift, 0.00079)
+  rounded <- Filter(function(q) !is.null(q$geometryPrecision), geomCalls(env))
+  expect_length(rounded, 1L)
+  expect_identical(rounded[[1]]$resultRecordCount, "1")
+})
+
+test_that("precision goes down one step at a time, only as far as needed", {
+  env <- new.env()
+  dest <- withr::local_tempfile(fileext = ".gpkg")
+  expect_message(
+    arcgisLayer(fakeLayerUrl, dest, pageSize = 5,
+                fetch = heavyFetch(5, heavy = c("103" = 6), env = env)),
+    "OBJECTID 103.*6 decimals.*less than 0.079 m")
+  p <- unlist(lapply(geomCalls(env), `[[`, "geometryPrecision"))
+  expect_identical(p, c("8", "7", "6"))
+  expect_equal(lonlat(readBack(dest))[3, ], c(x = -114.773543, y = 62.123457),
+               tolerance = 1e-10)
+})
+
+test_that("a record that fails at every precision stops the call, naming it", {
+  dir <- withr::local_tempdir()
+  dest <- file.path(dir, "layer.gpkg")
+  expect_error(arcgisLayer(fakeLayerUrl, dest, pageSize = 5,
+                           fetch = heavyFetch(5, heavy = c("104" = -1))),
+               "OBJECTID 104.*6 decimals.*too big")
+  expect_length(list.files(dir, all.files = TRUE, no.. = TRUE), 0L)
+})
+
+test_that("every kind of server failure splits a page", {
+  html <- "<!DOCTYPE html><html>Server error</html>"  # sent with HTTP 200
+  http <- function() arcgisStatusError(504L, "https://x", "")
+  for (f in list(html, http)) {
+    dest <- withr::local_tempfile(fileext = ".gpkg")
+    arcgisLayer(fakeLayerUrl, dest, pageSize = 8,
+                fetch = heavyFetch(8, maxOk = 2, failure = f))
+    expect_identical(readBack(dest)$OBJECTID, 101:108)
+  }
+})
+
+test_that("a refused request is not split or asked again", {
+  for (code in c(400L, 403L, 499L)) {
+    env <- new.env()
+    bad <- sprintf('{"error":{"code":%d,"message":"no"}}', code)
+    expect_error(arcgisLayer(fakeLayerUrl, tempfile(fileext = ".gpkg"), pageSize = 8,
+                             fetch = heavyFetch(8, maxOk = 2, failure = bad, env = env)),
+                 as.character(code))
+    expect_length(geomCalls(env), 1L)
+  }
+  # An error that is not from the server (a defect in `fetch`) is not hidden.
+  env <- new.env()
+  expect_error(arcgisLayer(fakeLayerUrl, tempfile(fileext = ".gpkg"), pageSize = 8,
+                           fetch = heavyFetch(8, maxOk = 2, env = env,
+                                              failure = function() stop("a bug"))),
+               "a bug")
+  expect_length(geomCalls(env), 1L)
+})
+
+test_that("a page that can be split is tried once and briefly, a single record in full", {
+  seen <- list()
+  inner <- heavyFetch(4, heavy = c("102" = 8))
+  fetch <- function(url, query, timeout = 300, retries = 3) {
+    if (identical(query$returnGeometry, "true")) {
+      seen[[length(seen) + 1L]] <<- c(n = as.integer(query$resultRecordCount),
+                                      timeout = timeout, retries = retries)
+    }
+    inner(url, query)
+  }
+  dest <- withr::local_tempfile(fileext = ".gpkg")
+  suppressMessages(arcgisLayer(fakeLayerUrl, dest, pageSize = 4, fetch = fetch))
+  s <- do.call(rbind, seen)
+  many <- s[, "n"] > 1
+  expect_true(all(s[many, "retries"] == 0) && all(s[many, "timeout"] < 300))
+  expect_true(all(s[!many, "retries"] == 3) && all(s[!many, "timeout"] == 300))
+})
+
+test_that("records without geometry are still left out and counted on split pages", {
+  dest <- withr::local_tempfile(fileext = ".gpkg")
+  expect_message(
+    arcgisLayer(fakeLayerUrl, dest, pageSize = 12,
+                fetch = heavyFetch(12, maxOk = 3, empty = c(105L, 111L))),
+    "2 records without geometry.*OBJECTID 105, 111")
+  expect_identical(readBack(dest)$OBJECTID, setdiff(101:112, c(105L, 111L)))
+})
+
+test_that("arcgisFetch marks failures of the server, not refusals", {
+  cls <- function(res) {
+    local_mocked_bindings(arcgisRequest = function(url, timeout) {
+      if (is.function(res)) res() else res
+    })
+    class(tryCatch(arcgisFetch("https://x", backoff = 0, retries = 0),
+                   error = function(e) e))
+  }
+  mark <- "arcgisServerFailure"
+  expect_true(mark %in% cls(list(status_code = 504L, content = raw(0))))
+  expect_true(mark %in% cls(function() stop("Timeout was reached")))
+  expect_true(mark %in% cls(okResponse('{"error":{"code":500,"message":"x"}}')))
+  expect_true(mark %in% cls(okResponse("<html>")))
+  expect_false(mark %in% cls(list(status_code = 404L, content = raw(0))))
+  expect_false(mark %in% cls(okResponse('{"error":{"code":400,"message":"x"}}')))
+})
