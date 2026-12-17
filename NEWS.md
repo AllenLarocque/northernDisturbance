@@ -266,6 +266,12 @@
 * `observedRates()` stops on a retired ILC record that starts or ends in the period and
   whose type has a generator class: why GNWT retired it is not known to be a change on
   the land, so its end may be no departure.
+* Fire held at one year is repaired and dissolved once. `prepareFire()` takes the arguments
+  of `buildInfluence()`; give its result as `fire` to `buildInfluence()` and
+  `unitMetrics()` in every report year. The results are those of a call without it, with
+  no shape simplified. Both stop if the fire is not the one prepared. Only for framework
+  variants with mergeRule `unionFire` and metric `percentDisturbed`. Calls without `fire`
+  work as before.
 * `arcgisLayer()` reads layers that hold records without geometry (ecccHumanLines,
   layer 181: 8 of 30,178). Such records are taken out of each page before terra reads it,
   because terra dropped every real feature of a page that mixed them. They are left out

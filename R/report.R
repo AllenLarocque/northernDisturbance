@@ -52,6 +52,11 @@ metricsColumns <- c("run", "scenario", "replicate", "year", "framework", "varian
 #'   framework variant not in it is treated as an area metric.
 #' @param types A disturbanceTypes registry, for the class of each type
 #'   (percent metrics only).
+#' @param fire `NULL`, or the [prepareFire()] result the zones were built
+#'   with (percent metrics only). The fire and total percentages then come from
+#'   its tiles: the total is fire plus the other zones minus their overlap, which
+#'   is the area of the union without dissolving the fire again. The call stops
+#'   if the fire of `zones` is another one.
 #' @return A `data.table` with the frameworkMetrics columns `run, scenario,
 #'   replicate, year, framework, variant, herd, unit, type, metric, value,
 #'   units, tier, calibrated`; `units` is `"km2"` (`"pct"` for percent
@@ -60,7 +65,7 @@ metricsColumns <- c("run", "scenario", "replicate", "year", "framework", "varian
 unitMetrics <- function(zones, units, framework, variant, year, run,
                         scenario = run, replicate = 1L, herd = NA,
                         frameworks = registry("frameworks"),
-                        types = registry("disturbanceTypes")) {
+                        types = registry("disturbanceTypes"), fire = NULL) {
   fail <- function(...) stop("unitMetrics: ", ..., call. = FALSE)
   one <- function(x, nm, na = FALSE) {
     if (length(x) != 1L || (!na && is.na(x))) fail(nm, " must be a single value")
@@ -101,9 +106,15 @@ unitMetrics <- function(zones, units, framework, variant, year, run,
   }
 
   fw <- frameworkMethod(framework, variant, frameworks)
+  if (!is.null(fire)) {
+    isPreparedFire(fire, "unitMetrics")
+    if (!identical(fw$metric, "percentDisturbed")) {
+      fail("fire is for frameworks with the metric percentDisturbed, not ", framework)
+    }
+  }
   if (identical(fw$metric, "percentDisturbed")) {
     checkMetricGroups(types, zt, fail)
-    vals <- percentDisturbed(zones, units, un, zt, types)
+    vals <- percentDisturbed(zones, units, un, zt, types, fire, fail)
     return(data.table::data.table(
       run = as.character(run), scenario = as.character(scenario),
       replicate = as.integer(replicate), year = as.integer(year),
@@ -461,28 +472,50 @@ cldfReferenceMetrics <- function(total117, raa114, unitField = "RAA",
 }
 
 # Percent of each unit covered by the human zones, the fire zones and all
-# zones: a numeric vector, three values per unit (in the order of `un`).
-percentDisturbed <- function(zones, units, un, zt, types) {
+# zones: a numeric vector, three values per unit (in the order of `un`). With
+# `fire` (from prepareFire()) the fire is read from its tiles.
+percentDisturbed <- function(zones, units, un, zt, types, fire = NULL, fail = stop) {
   u <- units[, "unit"]
   u$unit <- un
   uArea <- terra::expanse(u, unit = "m", transform = FALSE)
   natural <- types$metricGroup[match(zt, types$type)] %in% "fire"
-  pct <- function(sel) {
-    if (!any(sel) || nrow(zones) == 0L) return(rep(0, length(un)))
-    z <- terra::aggregate(zones[sel, 0])
-    if (nrow(z) == 0L) return(rep(0, length(un)))
+  # m2 of `z`, whose rows do not overlap, in each unit.
+  inUnits <- function(z) {
+    out <- stats::setNames(rep(0, length(un)), un)
+    if (nrow(z) == 0L) return(unname(out))
+    z <- z[, 0]
     z$type <- "zone"
     p <- terra::intersect(z, u)
-    km <- stats::setNames(rep(0, length(un)), un)
     if (nrow(p) > 0L) {
       a <- terra::expanse(p, unit = "m", transform = FALSE)
       s <- tapply(a, p$unit, sum)
-      km[names(s)] <- as.double(s)
+      out[names(s)] <- as.double(s)
     }
-    unname(km) / uArea * 100
+    unname(out)
+  }
+  dissolved <- function(sel) if (any(sel)) terra::aggregate(zones[sel, 0]) else zones[0, 0]
+  human <- dissolved(!natural)
+  if (is.null(fire)) {
+    m2 <- list(inUnits(human), inUnits(dissolved(natural)),
+               inUnits(dissolved(rep(TRUE, length(zt)))))
+  } else {
+    inZones <- zones[natural]
+    was <- terra::unwrap(fire$zones)
+    i <- match(was$type, zt[natural])
+    a <- terra::expanse(inZones, unit = "m", transform = FALSE)
+    if (nrow(inZones) != nrow(was) || anyNA(i) ||
+        any(abs(a[i] - was$area_m2) > 1e-9 * was$area_m2)) {
+      fail("the fire of the zones is not the prepared fire; build the zones with the same ",
+           "fire (see prepareFire())")
+    }
+    tiles <- terra::unwrap(fire$tiles)
+    both <- if (nrow(human) && nrow(tiles)) terra::intersect(human, tiles) else human[0]
+    h <- inUnits(human)
+    f <- inUnits(tiles)
+    m2 <- list(h, f, h + f - inUnits(both))
   }
   # Rows ordered unit by unit: human, fire, total.
-  as.vector(rbind(pct(!natural), pct(natural), pct(rep(TRUE, length(zt)))))
+  as.vector(do.call(rbind, lapply(m2, function(v) v / uArea * 100)))
 }
 
 #' ECCC's own percent disturbed per reporting unit
