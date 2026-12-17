@@ -15,8 +15,9 @@
 #' `orderByFields=<objectIdField>`, `outSR=4326` and
 #' `f=geojson`. A page with a record that was not asked for, or with one twice,
 #' stops the call. A page with a record missing is asked once more, then stops
-#' it. So a layer that changes during the download stops the call too. The rows
-#' are in the order of the IDs. GeoJSON without a `crs` member is WGS 84
+#' it. So a record that is removed, or added between two others of a page, during
+#' the download stops the call; an edit of a record, or one added elsewhere, is not
+#' noticed. The rows are in the order of the IDs. GeoJSON without a `crs` member is WGS 84
 #' longitude/latitude
 #' (RFC 7946); each page is read with [terra::vect()], the pages are combined,
 #' and the result is projected to `crs`. The object-ID field is always
@@ -162,11 +163,15 @@ idText <- function(x) format(x, scientific = FALSE, trim = TRUE, digits = 15)
 # The layer's object IDs from a returnIdsOnly response, sorted, as text. Stops
 # unless there are `count` different ones.
 objectIds <- function(txt, count, oid, fail) {
-  ids <- unlist(arcgisCheckBody(txt)$objectIds)
+  body <- arcgisCheckBody(txt)
+  if (isTRUE(body$exceededTransferLimit)) fail("the server's list of ", oid, " values is cut short")
+  ids <- unlist(body$objectIds)
   if (length(ids) != count) {
     fail("the server counts ", count, " records but lists ", length(ids), " ", oid, " values")
   }
   if (!is.numeric(ids) || anyNA(ids)) fail("the server lists ", oid, " values that are not numbers")
+  # A larger number is not exact in R: it would be asked for as another record.
+  if (any(ids != round(ids) | abs(ids) >= 2^53)) fail(oid, " values must be whole numbers below 2^53")
   if (anyDuplicated(ids)) fail("the server's list of ", oid, " values repeats some")
   idText(sort(ids))
 }

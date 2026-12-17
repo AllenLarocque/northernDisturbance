@@ -777,6 +777,14 @@ test_that("an ID list that does not fit the count, or repeats an ID, stops", {
     }
   }
   expectNoLayer("4 records but lists 3", fetch = listing(101:103))
+  # An ID above 2^53 is read as another number, so it would fetch another record.
+  big <- function(body) {
+    inner <- heavyFetch(4)
+    function(url, query) if (identical(query$returnIdsOnly, "true")) body else inner(url, query)
+  }
+  expectNoLayer("whole numbers", fetch = big('{"objectIds":[101,102,103,9007199254740993]}'))
+  expectNoLayer("whole numbers", fetch = big('{"objectIds":[101,102,103,104.5]}'))
+  expectNoLayer("cut short", fetch = big('{"objectIds":[101,102,103,104],"exceededTransferLimit":true}'))
   expectNoLayer("repeat", fetch = listing(c(101, 102, 102, 104)))
 })
 
