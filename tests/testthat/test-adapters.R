@@ -295,7 +295,6 @@ test_that("zoiRules priorities follow CLDF App. B Table 3", {
                                                        "fuelStorage"), zr$type)])))
   expect_identical(zr[type == "ilcCodeSL"]$zoiM, 500)
   expect_identical(zr[type == "marinePort"]$zoiM, 5000)
-  expect_false("oilGas" %in% zr$type)
   expect_identical(mapSourceTypes(c("PORT", "SL"), "cldf"), c("marinePort", "ilcCodeSL"))
 })
 
@@ -307,18 +306,22 @@ test_that("oilGas features stop where a rule is required", {
     evidence = "Assumption: test fixture"
   ))
   v$T1_FCODE[1] <- "OG"
-  expect_error(adaptCLDFFootprint(v, maps = maps), "no zoiRules row.*oilGas")
+  rules <- resolveZoiRules("bathurstCLDF", "plan")
+  expect_error(adaptCLDFFootprint(v, maps = maps, rules = rules[type != "oilGas"]),
+               "no zoiRules row.*oilGas")
 })
 
 test_that("an uncoded bridge with a zone of influence stops for lack of a priority", {
   v <- ilcLinesFixture()
   v$DisturbanceType[2] <- "Highway Bridge"
-  err <- tryCatch(adaptILC(v), error = conditionMessage)
+  rules <- data.table::copy(resolveZoiRules("bathurstCLDF", "plan"))
+  rules[type == "bridge", countsStatus := "active"]
+  err <- tryCatch(adaptILC(v, rules = rules), error = conditionMessage)
   expect_match(err, "zone of influence but no priority")
   expect_match(err, "bridge")
   expect_match(err, "ilcLines:L2")
   v$ZOI[2] <- NA
-  expect_identical(adaptILC(v)$features$attr$type[2], "bridge")
+  expect_identical(adaptILC(v, rules = rules)$features$attr$type[2], "bridge")
 })
 
 test_that("an ILC override's NA priority falls back to the type rule", {
@@ -328,7 +331,6 @@ test_that("an ILC override's NA priority falls back to the type rule", {
 })
 
 test_that("a coded ILC line with an unknown label stops as unmapped (shipped maps)", {
-  # The live layer-213 labels of coded lines are not yet known (GNWT 504).
   v <- ilcLinesFixture()
   v$DisturbanceType[2] <- "Main Highway"
   v$FCODE[2] <- "HW"
@@ -389,4 +391,74 @@ test_that("adaptILC reads a cutline (FCODE SL): typed, kept, and not stopped for
   expect_identical(out$features$attr$type[2], "ilcCodeSL")
   expect_identical(out$features$attr$sourceType[2], "Cutline")
   expect_identical(out$overrides$zoiM, 500)
+})
+
+# Every DisturbanceType / FCODE pair of ILC layer 213 and every label of layer
+# 214, read live 2026-12-16.
+ilcLineLabels <- c(
+  "All-Season Road" = "AR", "Fibre Optic Lines" = "COMM", "Powerline" = "EC",
+  "Highway" = "HW", "Mainline All-Season Haul Road" = "MAR", "Winter Road" = "WR",
+  "Winter Road T-C" = "WR_TC", "Cutline" = "SL", "Mineral Exploration" = "MIN_EXPL",
+  "Mining-Active" = "MINE_ACTIV", "Mining-Closed" = "MINE_PAST",
+  "Highway Bridge" = NA, "Oil and Gas" = NA, "Other" = NA, "Trail" = NA, "Unknown" = NA)
+ilcLineZoi <- c(5000, 1000, 4000, 5000, 5000, 1000, 4000, 500, 5000, 14000, 5000, rep(NA, 5))
+ilcAreaLabels <- c(
+  "Camp", "Communications", "Community", "Culvert", "Forestry Operations", "Fuel Storage",
+  "Geotechnical", "Industrial", "Mineral Exploration", "Mining", "Mining-Active",
+  "Mining-Closed", "Miscellaneous", "Oil and Gas", "Other", "Power Generation", "Quarrying",
+  "Recreation", "Remediation", "Research Projects", "Runway", "Seismic", "Staging Area",
+  "Unknown")
+
+test_that("every live ILC line label maps to the type of its code", {
+  coded <- ilcLineLabels[!is.na(ilcLineLabels)]
+  expect_identical(mapSourceTypes(names(coded), "ilc"), mapSourceTypes(unname(coded), "cldf"))
+  expect_no_error(mapSourceTypes(c(names(ilcLineLabels), ilcAreaLabels), "ilc"))
+})
+
+test_that("a Bathurst plan build runs on every live ILC label; only App. B types count", {
+  n <- length(ilcLineLabels)
+  # 100 km apart: no zone hides in another.
+  l <- terra::vect(sprintf("LINESTRING (%.0f 0, %.0f 5000)", 1e5 * seq_len(n), 1e5 * seq_len(n)),
+                   crs = "ESRI:102002")
+  terra::values(l) <- data.frame(
+    UID = paste0("L", seq_len(n)), DisturbanceType = names(ilcLineLabels),
+    FCODE = unname(ilcLineLabels), ZOI = ilcLineZoi, Priority = NA_real_,
+    LinearWidth_m = NA_real_, YearOnLandscape = NA_integer_, YearOffOrChanged = 2025L)
+  # Every width empty, as some lines of seven codes are in the live layer.
+  # Mineral exploration lines all have one.
+  l$LinearWidth_m[l$FCODE %in% "MIN_EXPL"] <- 3
+  m <- length(ilcAreaLabels)
+  x0 <- 1e5 * seq_len(m)
+  p <- terra::vect(sprintf("POLYGON ((%.0f 1e6, %.0f 1e6, %.0f 1000500, %.0f 1000500, %.0f 1e6))",
+                           x0, x0 + 500, x0 + 500, x0, x0), crs = "ESRI:102002")
+  terra::values(p) <- data.frame(UID = paste0("A", seq_len(m)), DisturbanceType = ilcAreaLabels,
+                                 FootprintArea_Ha = 25, YearOnLandscape = NA_integer_,
+                                 YearOffOrChanged = 2025L)
+  a <- adaptILC(l, p)
+  expect_message(
+    z <- buildInfluence(a$features, overrides = a$overrides, framework = "bathurstCLDF",
+                        variant = "plan", year = 2019L, sources = registry("sources")),
+    paste("bridge (1), forestry (1), geotechnical (1), ilcCodeSL (1), oilGas (2), other (2),",
+          "recreation (1), remediation (1), research (1), seismic (1), trail (1), unknown (2)"),
+    fixed = TRUE)
+  expect_setequal(z$type, c(
+    "settlement", "mineActive", "powerGeneration", "mineralExploration", "quarry", "camp",
+    "airstrip", "mineClosed", "highway", "haulRoad", "allSeasonRoad", "powerline",
+    "winterRoadTC", "communication", "industrial", "culvert", "stagingArea", "fuelStorage",
+    "misc", "winterRoad"))
+})
+
+test_that("every human type has a Bathurst plan rule; types App. B does not name get none", {
+  dt <- registry("disturbanceTypes")
+  zr <- resolveZoiRules("bathurstCLDF", "plan")
+  expect_setequal(zr$type, dt$type[dt$metricGroup == "human"])
+  none <- zr[countsStatus == "none"]
+  expect_setequal(none$type, c(
+    "bridge", "cutline", "forestry", "geotechnical", "ilcCodeSL", "oilGas", "other",
+    "recreation", "remediation", "research", "seismic", "trail", "unknown"))
+  expect_true(all(grepl("App. B", none$evidence)))
+  # A rule that counts has a zone and a rank.
+  counted <- zr[countsStatus != "none"]
+  expect_false(anyNA(counted$zoiM))
+  expect_false(anyNA(counted$priority))
 })

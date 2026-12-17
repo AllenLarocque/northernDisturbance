@@ -238,3 +238,10 @@
 * Cutlines (ILC code `SL`, type `ilcCodeSL`) do not count in `bathurstCLDF`/`plan`: the
   plan and Appendix B do not list them. Before, one such line stopped the build. The ILC
   label `Cutline` is now mapped.
+* The live ILC layers now run through the Bathurst plan. The seven missing `ilc` line
+  labels are mapped to the types of their codes. The 12 types that Appendix B does not
+  name (`bridge`, `cutline`, `forestry`, `geotechnical`, `oilGas`, `other`,
+  `recreation`, `remediation`, `research`, `seismic`, `trail`, `unknown`) have explicit
+  `countsStatus` `none` rows in `bathurstCLDF`/`plan`; before, one such feature stopped
+  the build. `mineActive`, `mineClosed` and `communication` get a `defaultWidthM` of
+  20 m, the width the ILC uses for such lines when none is recorded.

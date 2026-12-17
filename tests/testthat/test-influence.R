@@ -202,7 +202,9 @@ test_that("a non-NA override priority that differs from its type's stops", {
 
 test_that("a feature whose type has no rule stops, naming the types", {
   x <- feats(c(sq(0), sq(1000)), type = c("trail", "forestry"))
-  expect_error(bi(x), "no zoiRules row.*(trail|forestry)")
+  rules <- registry("zoiRules")
+  rules <- rules[!(rules$framework == "bathurstCLDF" & rules$type %in% c("trail", "forestry"))]
+  expect_error(bi(x, rules = rules), "no zoiRules row.*(trail|forestry)")
 })
 
 test_that("a type with a zone but no priority stops", {
