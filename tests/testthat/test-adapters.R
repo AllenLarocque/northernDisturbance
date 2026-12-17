@@ -30,7 +30,10 @@ ilcLinesFixture <- function() {
   v$Priority <- c(NA, 10)
   v$LinearWidth_m <- c(2, 60)
   v$YearOnLandscape <- c(2001L, 1990L)
-  v$YearOffOrChanged <- c(NA, 2015L)
+  # The end year of a Current record is the year of the inventory, not an end.
+  v$YearOffOrChanged <- c(2025L, 2015L)
+  v$Version <- c("Current", "Historic")
+  v$HistoricReason <- c(NA, "Suspected Revegetation")
   v
 }
 ilcAreasFixture <- function() {
@@ -39,7 +42,9 @@ ilcAreasFixture <- function() {
   v$DisturbanceType <- c("Camp", "Runway")
   v$FootprintArea_Ha <- c(1.5, 3)
   v$YearOnLandscape <- c(2010L, NA)
-  v$YearOffOrChanged <- c(NA_integer_, NA_integer_)
+  v$YearOffOrChanged <- c(2025L, NA)
+  v$Version <- "Current"
+  v$HistoricReason <- NA_character_
   v
 }
 # A small typeMaps table for ILC tests that need a label the shipped map lacks.
@@ -148,7 +153,8 @@ test_that("adaptILC adapts lines and areas", {
                                        "ilcAreas:A1", "ilcAreas:A2"))
   expect_identical(f$attr$type, c("trail", "communication", "camp", "airstrip"))
   expect_identical(f$attr$yearOn, c(2001L, 1990L, 2010L, NA))
-  expect_identical(f$attr$yearOff, c(NA, 2015L, NA, NA))
+  # 2015 is the last year of the retired line; yearOff is the first year absent.
+  expect_identical(f$attr$yearOff, c(NA, 2016L, NA, NA))
   expect_identical(f$attr$widthM, c(2, 60, NA, NA))
   expect_identical(f$attr$areaHa, c(NA, NA, 1.5, 3))
   expect_true(all(f$attr$status == "active"))
@@ -426,7 +432,8 @@ test_that("a Bathurst plan build runs on every live ILC label; only App. B types
   terra::values(l) <- data.frame(
     UID = paste0("L", seq_len(n)), DisturbanceType = names(ilcLineLabels),
     FCODE = unname(ilcLineLabels), ZOI = ilcLineZoi, Priority = NA_real_,
-    LinearWidth_m = NA_real_, YearOnLandscape = NA_integer_, YearOffOrChanged = 2025L)
+    LinearWidth_m = NA_real_, YearOnLandscape = NA_integer_, YearOffOrChanged = 2025L,
+    Version = "Current", HistoricReason = NA_character_)
   # Every width empty, as on some live lines; half_width never is.
   l$half_width <- 10
   m <- length(ilcAreaLabels)
@@ -435,7 +442,8 @@ test_that("a Bathurst plan build runs on every live ILC label; only App. B types
                            x0, x0 + 500, x0 + 500, x0, x0), crs = "ESRI:102002")
   terra::values(p) <- data.frame(UID = paste0("A", seq_len(m)), DisturbanceType = ilcAreaLabels,
                                  FootprintArea_Ha = 25, YearOnLandscape = NA_integer_,
-                                 YearOffOrChanged = 2025L)
+                                 YearOffOrChanged = 2025L, Version = "Current",
+                                 HistoricReason = NA_character_)
   a <- adaptILC(l, p)
   expect_message(
     z <- buildInfluence(a$features, overrides = a$overrides, framework = "bathurstCLDF",
@@ -465,7 +473,8 @@ test_that("an ILC line with no LinearWidth_m takes twice its own half_width", {
                         "Unknown", "Fibre Optic Lines"),
     FCODE = c("COMM", "MINE_ACTIV", "MINE_PAST", NA, "COMM"), ZOI = NA_real_,
     Priority = NA_real_, LinearWidth_m = c(NA, NaN, 0, NA, 18), half_width = c(10, 10, 6, 10, 99),
-    YearOnLandscape = NA_integer_, YearOffOrChanged = NA_integer_)
+    YearOnLandscape = NA_integer_, YearOffOrChanged = 2025L,
+    Version = "Current", HistoricReason = NA_character_)
   # 0 is no width either; a recorded width wins over half_width.
   expect_identical(adaptILC(v)$features$attr$widthM, c(20, 20, 12, 20, 18))
   # Neither: a type with a default keeps NA (the default applies later) ...

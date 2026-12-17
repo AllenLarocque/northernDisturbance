@@ -112,12 +112,39 @@ adaptCLDFFootprint <- function(v, maps = registry("typeMaps"),
 #' is missing or 0, twice the `half_width` GNWT gives the same line. With neither,
 #' `widthM` is `NA` if the type has a `defaultWidthM`, and the call stops if not.
 #'
+#' The ILC is versioned (`Version`): a `Current` record, or a `Historic` one that
+#' GNWT has retired. A Historic record is counted from `YearOnLandscape` to
+#' `YearOffOrChanged`, both included, whatever the reason it was retired: its
+#' `yearOff`, the first year no longer counted, is `YearOffOrChanged + 1`. A
+#' Current record is counted from `YearOnLandscape` on, and its `yearOff` is `NA`.
+#' * **Documented by GNWT:** only that the date fields serve to query the
+#'   disturbance of a period (the description of layers 213 and 214). No field
+#'   is defined there.
+#' * **Inferred from the data (read 2026-12-16):** `YearOffOrChanged` is not an
+#'   end on a Current record: it is 2025 on every Current record. On a Historic
+#'   record it is read as the last year the record describes: where Current records come to cover its site later, they do so
+#'   most often in the next year (115 of 250), as at the Diavik mine, 2001 to
+#'   2008 and then from 2009.
+#'
+#' The old and new versions of a disturbance may both be present in some years,
+#' and a site may have no version in others. A zone of influence is a union
+#' ([buildInfluence()]), so an overlap does not add area twice. Counts of
+#' features, sums over features and rates are **not** safe on ILC history: a
+#' retired record is one GNWT took out of its current inventory, and why is not
+#' known to be a change on the land ([observedRates()] refuses those that bear on
+#' its period).
+#'
+#' A record with no `YearOnLandscape`, or -999, is undated: `yearOn` is `NA` and it
+#' is counted in every year up to its end. That is an assumption, and a message
+#' gives the number per label.
+#'
 #' @param lines A line `SpatVector` with fields `UID`, `DisturbanceType`,
 #'   `FCODE`, `ZOI`, `Priority`, `LinearWidth_m`, `YearOnLandscape`,
-#'   `YearOffOrChanged`, or `NULL`. An optional field `half_width` fills missing
-#'   widths.
+#'   `YearOffOrChanged`, `Version`, or `NULL`. Optional fields: `half_width`
+#'   fills missing widths; `HistoricReason` is only counted in a message.
 #' @param areas A polygon `SpatVector` with fields `UID`, `DisturbanceType`,
-#'   `FootprintArea_Ha`, `YearOnLandscape`, `YearOffOrChanged`, or `NULL`.
+#'   `FootprintArea_Ha`, `YearOnLandscape`, `YearOffOrChanged`, `Version`, or
+#'   `NULL`. `HistoricReason` is optional, as for `lines`.
 #' @param maps A typeMaps registry.
 #' @param sources A sources registry; the layer URL becomes the override
 #'   `source`.
@@ -131,9 +158,13 @@ adaptCLDFFootprint <- function(v, maps = registry("typeMaps"),
 #'   always `NA`: the ILC `Priority` field is GNWT's own scale, so the
 #'   priority comes from the feature's type rule instead, if the type counts
 #'   (a `countsStatus` `none` rule needs no priority).
-#'   Stops on missing fields, a missing or empty `UID`, unmapped labels or
-#'   codes, lines whose `FCODE` and `DisturbanceType` give different types
-#'   (naming their UIDs), lines with no width (see above), and features of a counting type with a zone of
+#'   Stops on missing fields, a missing or empty `UID`, an unknown `Version`, a
+#'   layer that has records but no Current one, a Historic record with no
+#'   `YearOffOrChanged` (or one before its start), a `YearOnLandscape` outside
+#'   1900 to the inventory year, an unclear inventory year (it is the one
+#'   `YearOffOrChanged` that the Current records of the layers given state,
+#'   blanks ignored; none or several stops the call), unmapped labels or codes,
+#'   lines whose `FCODE` and `DisturbanceType` give different types (naming their UIDs), lines with no width (see above), and features of a counting type with a zone of
 #'   influence but no priority from either their override or their type's rule.
 #' @export
 adaptILC <- function(lines = NULL, areas = NULL, maps = registry("typeMaps"),
@@ -143,12 +174,20 @@ adaptILC <- function(lines = NULL, areas = NULL, maps = registry("typeMaps"),
   if (is.null(lines) && is.null(areas)) {
     stop("adaptILC: give at least one of lines and areas", call. = FALSE)
   }
-  features <- newFeatures()
-  overrides <- emptyOverrides()
   if (!is.null(lines)) {
     lines <- checkLayer(lines, "lines", c("UID", "DisturbanceType", "FCODE", "ZOI",
                                           "Priority", "LinearWidth_m", "YearOnLandscape",
-                                          "YearOffOrChanged"), "adaptILC")
+                                          "YearOffOrChanged", "Version"), "adaptILC")
+  }
+  if (!is.null(areas)) {
+    areas <- checkLayer(areas, "polygons", c("UID", "DisturbanceType",
+                                             "FootprintArea_Ha", "YearOnLandscape",
+                                             "YearOffOrChanged", "Version"), "adaptILC")
+  }
+  inventory <- ilcInventoryYear(list(ilcLines = lines, ilcAreas = areas))
+  features <- newFeatures()
+  overrides <- emptyOverrides()
+  if (NROW(lines)) {
     d <- terra::values(lines)
     checkIDs(d$UID, "UID", "adaptILC (lines)")
     type <- mapSourceTypes(d$DisturbanceType, "ilc", maps)
@@ -167,7 +206,7 @@ adaptILC <- function(lines = NULL, areas = NULL, maps = registry("typeMaps"),
                          type[bad], ")")), call. = FALSE)
     }
     id <- paste0("ilcLines:", d$UID)
-    attr <- ilcAttr(d, id, type, "ilcLines")
+    attr <- ilcAttr(d, id, type, "ilcLines", inventory)
     data.table::set(attr, j = "widthM", value = ilcLineWidth(d, type, types))
     features <- addAdapted(attr, lines, id, features)
     has <- !is.na(d$ZOI)
@@ -180,15 +219,12 @@ adaptILC <- function(lines = NULL, areas = NULL, maps = registry("typeMaps"),
                            "from the type's zoiRules row, if it has one"), sum(has))
     )
   }
-  if (!is.null(areas)) {
-    areas <- checkLayer(areas, "polygons", c("UID", "DisturbanceType",
-                                             "FootprintArea_Ha", "YearOnLandscape",
-                                             "YearOffOrChanged"), "adaptILC")
+  if (NROW(areas)) {
     d <- terra::values(areas)
     checkIDs(d$UID, "UID", "adaptILC (areas)")
     type <- mapSourceTypes(d$DisturbanceType, "ilc", maps)
     id <- paste0("ilcAreas:", d$UID)
-    attr <- ilcAttr(d, id, type, "ilcAreas")
+    attr <- ilcAttr(d, id, type, "ilcAreas", inventory)
     data.table::set(attr, j = "areaHa", value = as.double(d$FootprintArea_Ha))
     features <- addAdapted(attr, areas, id, features)
   }
@@ -470,20 +506,10 @@ checkLayer <- function(v, geom, fields, caller) {
   v
 }
 
-# Whole-number years as integer; stops on fractional values. With `bounds`
-# (c(lower, upper)) and `ids`, a blank value (NA, or empty text) is NA and any
-# other value that is not a whole year within the bounds stops the call,
-# naming the IDs and the values.
-asYear <- function(x, field, caller = "adaptILC", ids = NULL, bounds = NULL) {
-  if (is.null(bounds)) {
-    x <- as.double(x)
-    bad <- !is.na(x) & x != round(x)
-    if (any(bad)) {
-      stop(caller, ": ", field, " must hold whole years: ", idList(x[bad]), call. = FALSE)
-    }
-    return(as.integer(x))
-  }
-  if (is.null(ids)) ids <- seq_along(x)
+# Whole-number years as integer. A blank value (NA, or empty text) is NA; any
+# other value that is not a whole year within `bounds` (c(lower, upper)) stops
+# the call, naming the `ids` and the values.
+asYear <- function(x, field, caller, ids, bounds) {
   txt <- trimws(as.character(x))
   blank <- is.na(x) | is.na(txt) | !nzchar(txt)
   num <- suppressWarnings(as.double(txt))
@@ -496,7 +522,7 @@ asYear <- function(x, field, caller = "adaptILC", ids = NULL, bounds = NULL) {
   as.integer(num)
 }
 
-# The years an ECCC date field may hold: 1900 to the current year.
+# The years a source's date field may hold: 1900 to the current year.
 yearBounds <- function() c(1900L, as.integer(format(Sys.Date(), "%Y")))
 
 # The year of each row from the first of `fields` that is not blank there; a
@@ -537,12 +563,99 @@ ilcLineWidth <- function(d, type, types) {
   width
 }
 
+# The sources whose records have versions: the end year of a retired one is not
+# known to be a departure from the land.
+versionedSources <- c("ilcLines", "ilcAreas")
+
+# The inventory year of the ILC layers (a list named by source key, NULL for a
+# layer not given): the one year their Current records state in
+# YearOffOrChanged, blanks ignored. Stops if they state none or several, on an
+# unknown Version, and on a layer that has records but no Current one.
+ilcInventoryYear <- function(layers) {
+  stated <- integer(0)
+  blank <- 0L
+  for (key in names(layers)) {
+    if (!NROW(layers[[key]])) next
+    d <- terra::values(layers[[key]])
+    caller <- paste0("adaptILC: ", key)
+    current <- d$Version %in% "Current"
+    bad <- !current & !d$Version %in% "Historic"
+    if (any(bad)) {
+      stop(caller, ": Version must be Current or Historic, not: ",
+           idList(paste0(d$UID[bad], " = ", d$Version[bad])), call. = FALSE)
+    }
+    if (!any(current)) {
+      stop(caller, ": no Current record among ", nrow(d), ", so the layer would end with ",
+           "its retired records: check that it was fetched whole", call. = FALSE)
+    }
+    # The last year for which the first year absent is still a public year.
+    y <- asYear(ilcBlank(d$YearOffOrChanged[current]), "YearOffOrChanged", caller,
+                d$UID[current], c(yearBounds()[1], publicYearBounds[2] - 1L))
+    stated <- c(stated, y[!is.na(y)])
+    blank <- blank + sum(is.na(y))
+  }
+  n <- table(stated)
+  if (!length(n) && blank) {
+    stop("adaptILC: none of the ", blank, " Current records states a YearOffOrChanged, so the ",
+         "inventory year that start years are checked against is unknown", call. = FALSE)
+  }
+  if (length(n) > 1L) {
+    stop("adaptILC: the Current records state more than one YearOffOrChanged, so the ",
+         "inventory year is not clear: ",
+         paste0(names(n), " (", n, ifelse(n == 1L, " record)", " records)"), collapse = ", "),
+         call. = FALSE)
+  }
+  as.integer(names(n))
+}
+
+# An ILC year field with its sentinel -999 (no date) as NA.
+ilcBlank <- function(x) {
+  x[trimws(as.character(x)) %in% "-999"] <- NA
+  x
+}
+
+# The first year counted (`on`, NA for an undated record) and the first year no
+# longer counted (`off`) of the rows of an ILC layer. The reading of the date
+# fields is in the adaptILC() documentation.
+ilcYears <- function(d, key, inventory) {
+  caller <- paste0("adaptILC: ", key)
+  retired <- d$Version %in% "Historic"
+  bounds <- c(yearBounds()[1], inventory)
+  last <- asYear(ilcBlank(d$YearOffOrChanged), "YearOffOrChanged", caller, d$UID, bounds)
+  on <- ilcBlank(d$YearOnLandscape)
+  minus <- is.na(on) & !is.na(d$YearOnLandscape)
+  on <- asYear(on, "YearOnLandscape", caller, d$UID, bounds)
+  bad <- retired & (is.na(last) | (!is.na(on) & last < on))
+  if (any(bad)) {
+    stop(caller, ": Historic records need a YearOffOrChanged not before YearOnLandscape: ",
+         idList(d$UID[bad]), call. = FALSE)
+  }
+  perLabel <- function(x) {
+    n <- table(x)
+    paste0(names(n), " (", n, ")", collapse = ", ")
+  }
+  if (any(retired)) {
+    reason <- if (is.null(d$HistoricReason)) NA else trimws(as.character(d$HistoricReason))
+    reason <- rep_len(reason, nrow(d))[retired]
+    reason[is.na(reason) | !nzchar(reason)] <- "no reason given"
+    message(caller, ": ", sum(retired), " retired (Historic) records, counted up ",
+            "to YearOffOrChanged, by reason: ", perLabel(reason))
+  }
+  if (anyNA(on)) {
+    message(caller, ": ", sum(is.na(on)), " records with no YearOnLandscape, ",
+            "counted in every year before their end, by label: ",
+            perLabel(d$DisturbanceType[is.na(on)]),
+            if (any(minus)) paste0("; of these, -999 in UIDs ", idList(d$UID[minus])))
+  }
+  list(on = on, off = ifelse(retired, last + 1L, NA_integer_))
+}
+
 # Attribute rows shared by ILC lines and areas.
-ilcAttr <- function(d, id, type, key) {
+ilcAttr <- function(d, id, type, key, inventory) {
+  years <- ilcYears(d, key, inventory)
   data.table::data.table(
     featureID = id, type = type, sourceType = as.character(d$DisturbanceType),
-    status = "active", yearOn = asYear(d$YearOnLandscape, "YearOnLandscape"),
-    yearOff = asYear(d$YearOffOrChanged, "YearOffOrChanged"),
+    status = "active", yearOn = years$on, yearOff = years$off,
     origin = "observed", source = key, sourceID = as.character(d$UID),
     jurisdiction = "NT"
   )
