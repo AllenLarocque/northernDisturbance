@@ -206,10 +206,11 @@ test_that("a feature whose type has no rule stops, naming the types", {
 })
 
 test_that("a type with a zone but no priority stops", {
-  # ilcCodeSL: zoiM 500, priority NA.
-  x <- feats(sq(0), type = "ilcCodeSL")
-  expect_error(bi(x), "no priority.*ilcCodeSL")
-  out <- bi(x, overrides = ov("f1", 0))
+  rules <- registry("zoiRules", data.frame(type = "camp", framework = "bathurstCLDF",
+                                           variant = "plan", priority = NA_real_))
+  x <- feats(sq(0), type = "camp")
+  expect_error(bi(x, rules = rules), "no priority.*camp")
+  out <- bi(x, overrides = ov("f1", 0), rules = rules)
   expect_equal(out$area_m2, 500 * 500)
 })
 
@@ -327,4 +328,72 @@ test_that("a zero-area polygon with zone 0 is dropped with a message", {
   expect_true(any(grepl("zero-area polygon dropped.*f1", msgs)))
   expect_true(any(grepl("repaired 1 invalid polygon geometries.*f3", msgs)))
   expect_equal(out$area_m2, 500 * 500 + 5e5, tolerance = 1e-9)
+})
+
+# A settlement, and lines of `type` 100 km away so their zones could not hide
+# in it. Lines have no width, as an uncounted type needs none.
+withLines <- function(type, n = 1L) {
+  x <- feats(sq(0), type = "settlement")
+  y <- 1e5 + seq_len(n) * 1e4
+  feats(sprintf("LINESTRING (0 %s, 10000 %s)", y, y), type = type, x = x)
+}
+# frameworks with a bestScience child of bathurstCLDF/plan.
+childFrameworks <- function() {
+  fw <- registry("frameworks")
+  child <- data.table::copy(fw[fw$framework == "bathurstCLDF"])
+  for (nm in setdiff(names(child), c("framework", "evidence"))) {
+    data.table::set(child, j = nm, value = child[[nm]][NA_integer_])
+  }
+  child$variant <- "bestScience"
+  child$parentVariant <- "plan"
+  rbind(fw, child)
+}
+
+test_that("cutlines (ilcCodeSL) add nothing to the Bathurst plan metric and do not stop it", {
+  alone <- bi(feats(sq(0), type = "settlement"))
+  x <- withLines("ilcCodeSL", 2L)
+  # The ILC override gives each line 500 m: it must not bring the type back.
+  o <- ov(c("f2", "f3"), 500)
+  expect_message(out <- bi(x, overrides = o), "countsStatus none.*ilcCodeSL \\(2\\)")
+  expect_identical(as.data.frame(out), as.data.frame(alone))
+})
+
+test_that("countsStatus none is general: any type, whatever its status, counted in a message", {
+  rules <- registry("zoiRules", data.frame(
+    type = c("camp", "mineClosed"), framework = "bathurstCLDF", variant = "plan",
+    countsStatus = "none"))
+  x <- feats(c(sq(0), sq(1e5), sq(2e5), sq(3e5)),
+             type = c("settlement", "camp", "camp", "mineClosed"),
+             status = c("active", "active", "inactive", "inactive"))
+  # mineClosed is inUse FALSE: an explicit none is not the "can never count" mistake.
+  expect_message(out <- bi(x, rules = rules), "camp \\(2\\), mineClosed \\(1\\)")
+  expect_identical(out$type, "settlement")
+  # Only uncounted features: an empty result, not an error.
+  expect_message(none <- bi(feats(sq(0), type = "camp"), rules = rules), "camp \\(1\\)")
+  expect_identical(nrow(none), 0)
+  # No message when nothing is dropped.
+  expect_no_message(bi(feats(sq(0), type = "settlement"), rules = rules))
+})
+
+test_that("a child variant inherits none unless it lists its own row", {
+  x <- withLines("ilcCodeSL")
+  x$attr$widthM[2] <- 8
+  o <- ov("f2", 500)
+  fw <- childFrameworks()
+  best <- function(rules) {
+    buildInfluence(x, rules = rules, overrides = o, framework = "bathurstCLDF",
+                   variant = "bestScience", frameworks = fw, year = 2020L)
+  }
+  rules <- registry("zoiRules")
+  expect_message(out <- best(rules), "ilcCodeSL \\(1\\)")
+  expect_identical(out$type, "settlement")
+  own <- data.table::copy(rules[rules$framework == "bathurstCLDF" & rules$type == "ilcCodeSL"])
+  own$variant <- "bestScience"
+  own$countsStatus <- "active"
+  own$priority <- 19
+  out <- best(rbind(rules, own))
+  expect_identical(out$type, c("settlement", "ilcCodeSL"))
+  b <- terra::buffer(terra::vect("LINESTRING (0 110000, 10000 110000)", crs = crs), 504,
+                     quadsegs = q)
+  expect_equal(out$area_m2[2], area(b), tolerance = 1e-6)
 })

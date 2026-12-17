@@ -239,7 +239,8 @@ test_that("parseRecoveryRule needs the @yearOn or @closed suffix", {
 test_that("an ECCC mineClosed feature counts under ecccBoreal/plan", {
   plan <- registry("zoiRules")
   plan <- plan[plan$variant == "plan"]
-  expect_true(all(plan$countsStatus == "active|inactive|recovered"))
+  expect_true(all(plan$countsStatus %in% c("active|inactive|recovered", "none")))
+  expect_identical(unique(plan$framework[plan$countsStatus == "none"]), "bathurstCLDF")
   g <- terra::vect(stSq(0), crs = stCrs)
   g$featureID <- "h1"
   x <- addFeatures(newFeatures(), data.frame(

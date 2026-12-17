@@ -84,6 +84,9 @@ registryColumns <- function(name) {
                          recoveryRule = chr, inUse = "logical", operatingLife = chr,
                          vegSeverity = num,
                          vegSeverityBasis = chr, vegPrescription = chr),
+    # countsStatus: the statuses in which the type counts, "|"-separated
+    # values of statusLevels(), or the whole value `none`: the type never
+    # counts in this variant (see buildInfluence() and resolveZoiRules()).
     zoiRules = c(type = chr, framework = chr, variant = chr, zoiM = num,
                  zoiMaxM = num, priority = num, countsStatus = chr),
     frameworks = c(framework = chr, variant = chr, parentVariant = chr,
@@ -272,7 +275,8 @@ keyString <- function(dt, keys) {
 #'   `typeMaps`, a `defersToCodeClass` that is not a class of the shipped
 #'   disturbanceTypes registry, and, for `zoiRules`, a
 #'   negative `zoiM`, `zoiMaxM < zoiM`, or a `countsStatus` entry
-#'   (pipe-separated) that is empty or not in [statusLevels()], and, for
+#'   (pipe-separated) that is empty or not in [statusLevels()] (`none`, the
+#'   type never counts, is allowed only as the whole value), and, for
 #'   `unitSets`, a missing `unitsSource` or not exactly one of `unitField` and
 #'   `unitConst`, and, for `frameworkUnits`, a missing `tiered` or a `unitFilter` on
 #'   an untiered row, and, for `thresholds`, a missing `upperInclusive`, `tierOrder` or `metric`, and, for
@@ -565,14 +569,24 @@ validateRegistry <- function(name, dt, unitSets = NULL, .partial = FALSE) {
     if (any(empty)) {
       fail("countsStatus has an empty entry: ", idList(cs[empty]))
     }
-    entries <- unlist(strsplit(cs, "|", fixed = TRUE))
-    unknown <- setdiff(entries, statusLevels())
+    # `none` (the type never counts) is a whole value, not a status.
+    entries <- strsplit(cs[!neverCounts(cs)], "|", fixed = TRUE)
+    mixed <- vapply(entries, function(v) "none" %in% v, logical(1))
+    if (any(mixed)) {
+      fail("countsStatus none must stand alone (it means the type never counts): ",
+           idList(vapply(entries[mixed], paste, "", collapse = "|")))
+    }
+    unknown <- setdiff(unlist(entries), statusLevels())
     if (length(unknown)) {
       fail("countsStatus entries must be in statusLevels(): ", idList(unknown))
     }
   }
   invisible(dt)
 }
+
+# TRUE where a zoiRules countsStatus says the type never counts. `none` is the
+# whole value (validateRegistry() refuses it in a list).
+neverCounts <- function(countsStatus) countsStatus %in% "none"
 
 #' Variant chain of a framework
 #'
@@ -719,6 +733,11 @@ frameworkMethod <- function(framework, variant, frameworks = registry("framework
 #' Resolves the rules along [variantChain()]: for each type, the row of the
 #' most specific variant wins. A user variant therefore lists only the rows
 #' it changes.
+#'
+#' This holds for `countsStatus` `none` (the type never counts) too: a child
+#' variant inherits it without a word. A variant that counts a type its parent
+#' does not must list its own row for that type, with a `countsStatus` and, for
+#' a zone above 0, a `priority`.
 #'
 #' @param framework A framework name.
 #' @param variant A variant of `framework`.

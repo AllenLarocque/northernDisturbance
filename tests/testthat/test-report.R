@@ -133,7 +133,7 @@ test_that("assignTier: Area 2 thresholds from the shipped registry", {
   expect_identical(out$tier, c("Cautionary", "Desirable", "Cautionary", "Cautionary",
                                "High Risk", "Desirable"))
   expect_identical(out$calibrated, rep(TRUE, 6))
-  # Shipped methodVerified is FALSE, and a forecast is never calibrated.
+  # A forecast (the default role) is never calibrated, verified method or not.
   expect_identical(assignTier(planRows(1))$calibrated, FALSE)
   expect_identical(assignTier(planRows(1), frameworks = verifiedFw())$calibrated, FALSE)
 })

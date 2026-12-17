@@ -228,3 +228,13 @@
   1984. A missing `coverageStart`, a later one (years missed) or an earlier one
   (older fire that cannot be trimmed) now stops the call;
   `allowProvisionalFire` covers annual sources only.
+* The Bathurst CLDF plan method is checked against the 2019 plan and its Appendix B:
+  `bathurstCLDF`/`plan` has `methodVerified` `TRUE`, so `assignTier(role = "reference")`
+  gives `calibrated` `TRUE` for it. Forecasts stay uncalibrated.
+* zoiRules `countsStatus` takes `none` as a whole value: the type never counts in that
+  variant. `buildInfluence()` drops its features with a message giving the number per
+  type, and neither it nor the adapters ask for a priority. A child variant inherits
+  `none` unless it lists its own row for the type.
+* Cutlines (ILC code `SL`, type `ilcCodeSL`) do not count in `bathurstCLDF`/`plan`: the
+  plan and Appendix B do not list them. Before, one such line stopped the build. The ILC
+  label `Cutline` is now mapped.

@@ -62,7 +62,10 @@ test_that("seeded rows hold the agreed values, with NA for empty fields", {
   expect_identical(nrow(row), 1L)
   expect_true(is.na(row$parentVariant))
   expect_true(is.na(row$specialFun))
-  expect_identical(row$methodVerified, FALSE)
+  expect_identical(row$methodVerified, TRUE)
+  expect_match(row$source, "ISBN 978-0-7708-0267-7")
+  expect_match(row$evidence, "Appendix B")
+  expect_no_match(row$evidence, "FALSE|TODO|Assumption")
   expect_identical(row$metric, "areaUnionKm2")
 
   src <- registry("sources")
@@ -349,4 +352,14 @@ test_that("variantChain and resolveZoiRules validate their tables", {
                                frameworks = fw), "duplicate key")
   bad <- data.table::copy(rules)[1, zoiMaxM := 1]
   expect_error(resolveZoiRules("fw", "c", rules = bad, frameworks = fw), "zoiMaxM")
+})
+
+test_that("countsStatus none is a whole value: the type never counts", {
+  rules <- registry("zoiRules")
+  ok <- data.table::copy(rules)[1, countsStatus := "none"]
+  expect_invisible(validateRegistry("zoiRules", ok))
+  for (cs in c("none|active", "active|none", "none|none")) {
+    bad <- data.table::copy(rules)[1, countsStatus := cs]
+    expect_error(validateRegistry("zoiRules", bad), "none.*alone", info = cs)
+  }
 })

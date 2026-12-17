@@ -36,7 +36,11 @@ featuresAtYear <- function(x, year) {
 #'    [sampleZoi()] with `seed`. Every type in `x` needs a rule; the call
 #'    stops otherwise, naming the types (features are never dropped silently).
 #'    Features whose status is not in their rule's `countsStatus` are
-#'    dropped: they contribute nothing.
+#'    dropped: they contribute nothing. A rule whose `countsStatus` is `none`
+#'    says the type never counts in the variant: its features are dropped
+#'    whatever their status, width or override, with a message giving the
+#'    number per type, and the rule needs no priority. A child variant inherits
+#'    `none` unless it lists its own row (see [resolveZoiRules()]).
 #' 3. Zone width per feature: the override `zoiM` if the feature's override
 #'    row applies and its `zoiM` is not `NA`; otherwise the rule's
 #'    `zoiUsedM`; `NA` counts as 0. A width of 0 gives the footprint only;
@@ -229,11 +233,11 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
   r <- sampleZoi(resolveZoiRules(framework, variant, rules, frameworks), seed)
   groupOf <- function(type) types$metricGroup[match(type, types$type)]
   # A type closed by definition (inUse FALSE) reads inactive or recovered, so a
-  # rule that counts neither can never count it. Checked on every rule of the
+  # rule that counts neither can never count it (`none` says so on purpose). Checked on every rule of the
   # variant, before any feature is looked at, so a forecast stops at its first
   # call and not in the year a feature first takes that type.
   closedTypes <- types$type[!types$inUse %in% TRUE]
-  never <- r$type %in% closedTypes & !is.na(r$countsStatus) &
+  never <- r$type %in% closedTypes & !is.na(r$countsStatus) & !neverCounts(r$countsStatus) &
     vapply(strsplit(r$countsStatus, "|", fixed = TRUE),
            function(v) !any(c("inactive", "recovered") %in% v), logical(1))
   if (any(never)) {
@@ -284,6 +288,16 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
   noStatus <- unique(a$type[is.na(r$countsStatus[ri])])
   if (length(noStatus)) {
     fail("zoiRules rows with no countsStatus for types: ", idList(noStatus))
+  }
+  # Types that never count: said in a message, never dropped silently.
+  uncounted <- neverCounts(r$countsStatus[ri])
+  if (any(uncounted)) {
+    n <- table(a$type[uncounted])
+    message("buildInfluence: ", sum(uncounted), " features not counted by ", framework,
+            " / ", variant, " (zoiRules countsStatus none), by type: ",
+            paste0(names(n), " (", n, ")", collapse = ", "))
+    a <- a[!uncounted]
+    baseType <- baseType[!uncounted]
   }
   # countsStatus as a join on (type, status), not a per-feature loop.
   cs <- strsplit(r$countsStatus, "|", fixed = TRUE)
