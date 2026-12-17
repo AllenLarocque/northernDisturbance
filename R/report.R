@@ -56,7 +56,8 @@ metricsColumns <- c("run", "scenario", "replicate", "year", "framework", "varian
 #'   with (percent metrics only). The fire and total percentages then come from
 #'   its tiles: the total is fire plus the other zones minus their overlap, which
 #'   is the area of the union without dissolving the fire again. The call stops
-#'   if the fire of `zones` is another one.
+#'   if it was prepared for another framework variant, or if the fire in `zones`
+#'   is not exactly the one [buildInfluence()] gives with it.
 #' @return A `data.table` with the frameworkMetrics columns `run, scenario,
 #'   replicate, year, framework, variant, herd, unit, type, metric, value,
 #'   units, tier, calibrated`; `units` is `"km2"` (`"pct"` for percent
@@ -111,6 +112,8 @@ unitMetrics <- function(zones, units, framework, variant, year, run,
     if (!identical(fw$metric, "percentDisturbed")) {
       fail("fire is for frameworks with the metric percentDisturbed, not ", framework)
     }
+    checkFireContext(fire, list(framework = as.character(framework),
+                                variant = as.character(variant)), "unitMetrics")
   }
   if (identical(fw$metric, "percentDisturbed")) {
     checkMetricGroups(types, zt, fail)
@@ -479,43 +482,50 @@ percentDisturbed <- function(zones, units, un, zt, types, fire = NULL, fail = st
   u$unit <- un
   uArea <- terra::expanse(u, unit = "m", transform = FALSE)
   natural <- types$metricGroup[match(zt, types$type)] %in% "fire"
-  # m2 of `z`, whose rows do not overlap, in each unit.
-  inUnits <- function(z) {
-    out <- stats::setNames(rep(0, length(un)), un)
-    if (nrow(z) == 0L) return(unname(out))
-    z <- z[, 0]
-    z$type <- "zone"
-    p <- terra::intersect(z, u)
-    if (nrow(p) > 0L) {
-      a <- terra::expanse(p, unit = "m", transform = FALSE)
-      s <- tapply(a, p$unit, sum)
-      out[names(s)] <- as.double(s)
-    }
-    unname(out)
-  }
   dissolved <- function(sel) if (any(sel)) terra::aggregate(zones[sel, 0]) else zones[0, 0]
   human <- dissolved(!natural)
+  h <- areaInUnits(human, u)
   if (is.null(fire)) {
-    m2 <- list(inUnits(human), inUnits(dissolved(natural)),
-               inUnits(dissolved(rep(TRUE, length(zt)))))
+    m2 <- list(h, areaInUnits(dissolved(natural), u),
+               areaInUnits(dissolved(rep(TRUE, length(zt))), u))
   } else {
-    inZones <- zones[natural]
-    was <- terra::unwrap(fire$zones)
-    i <- match(was$type, zt[natural])
-    a <- terra::expanse(inZones, unit = "m", transform = FALSE)
-    if (nrow(inZones) != nrow(was) || anyNA(i) ||
-        any(abs(a[i] - was$area_m2) > 1e-9 * was$area_m2)) {
+    given <- data.frame(type = zt[natural], shape = shapeDigests(zones[natural, 0]))
+    if (!setequal(paste(given$type, given$shape), paste(fire$zones$type, fire$zones$shape))) {
       fail("the fire of the zones is not the prepared fire; build the zones with the same ",
            "fire (see prepareFire())")
     }
     tiles <- terra::unwrap(fire$tiles)
-    both <- if (nrow(human) && nrow(tiles)) terra::intersect(human, tiles) else human[0]
-    h <- inUnits(human)
-    f <- inUnits(tiles)
-    m2 <- list(h, f, h + f - inUnits(both))
+    k <- match(shapeDigests(u), fire$unitAreas$shape)
+    f <- if (anyNA(k)) areaInUnits(tiles, u) else fire$unitAreas$m2[k]
+    both <- if (nrow(human) && nrow(tiles)) intersectPolygons(human, tiles) else human[0]
+    m2 <- list(h, f, h + f - areaInUnits(both, u))
   }
   # Rows ordered unit by unit: human, fire, total.
   as.vector(do.call(rbind, lapply(m2, function(v) v / uArea * 100)))
+}
+
+# m2 of `z` (polygons whose rows do not overlap) in each row of `u`.
+areaInUnits <- function(z, u) {
+  out <- rep(0, nrow(u))
+  if (!nrow(z)) return(out)
+  u <- u[, 0]
+  u$row <- seq_len(nrow(u))
+  p <- intersectPolygons(z[, 0], u)
+  if (nrow(p) > 0L) {
+    s <- tapply(terra::expanse(p, unit = "m", transform = FALSE), p$row, sum)
+    out[as.integer(names(s))] <- as.double(s)
+  }
+  out
+}
+
+# terra::intersect() without its warning when nothing overlaps: polygons that
+# are apart or only touch have no area in common.
+intersectPolygons <- function(a, b) {
+  withCallingHandlers(terra::intersect(a, b), warning = function(w) {
+    if (grepl("no intersection", conditionMessage(w), fixed = TRUE)) {
+      invokeRestart("muffleWarning")
+    }
+  })
 }
 
 #' ECCC's own percent disturbed per reporting unit

@@ -96,20 +96,118 @@ test_that("the fire is repaired when it is prepared, not again each year", {
 test_that("a fire that is not the one prepared stops, naming the fires", {
   f <- prepared(heldFx())
   expect_error(zonesAt(heldFx(c(1, 3:6)), 2024L, fire = f), "not the fire.*prepared.*f2")
-  # The 41-year window of the other framework holds one more fire.
-  expect_error(zonesAt(heldFx(), 2024L, "gnwtBoreal2019", fire = f), "f5")
-  # Same ID, other shape.
-  x <- heldFx()
-  p <- x$polygons
-  i <- which(p$featureID == "f1")
-  moved <- terra::shift(p[i], dx = 10)
-  x$polygons <- rbind(p[-i], moved)
-  expect_error(zonesAt(x, 2024L, fire = f), "f1")
-  # Another fire year.
-  expect_error(suppressMessages(buildInfluence(
-    heldFx(), framework = "ecccBoreal", variant = "plan", year = 2023L,
-    sources = fireTestSources(), fire = f)), "f4")
   expect_error(zonesAt(heldFx(), 2024L, fire = list()), "prepareFire")
+})
+
+# Two fires with the same ID, area, perimeter and centre: 40 x 20 m and
+# 20 x 40 m. `unitEast` touches the first only, 10 x 20 m of it.
+flat <- rect(0, 0, 40, 20)
+tall <- rect(10, -10, 30, 30)
+oneFire <- function(wkt, yearOn = 2000L) {
+  g <- terra::vect(wkt, crs = crs)
+  g$featureID <- "f1"
+  addFeatures(newFeatures(), data.frame(featureID = "f1", type = "fire", status = "active",
+                                        yearOn = yearOn, origin = "observed",
+                                        source = "ecccFireHistory"), g)
+}
+unitEast <- function() {
+  u <- terra::vect(rect(30, 0, 50, 20), crs = crs)
+  u$unit <- "east"
+  u
+}
+
+test_that("another shape with the same area, perimeter and centre is another fire", {
+  f <- prepared(oneFire(flat))
+  expect_error(zonesAt(oneFire(tall), 2024L, fire = f), "not the fire.*prepared.*f1")
+  # A single vertex moved by a millimetre, too.
+  expect_error(zonesAt(oneFire(rect(0, 0, 40, 20.001)), 2024L, fire = f), "f1")
+})
+
+test_that("unitMetrics compares the shape of the fire in the zones, not its area", {
+  f <- prepared(oneFire(flat))
+  pct <- function(z, ...) {
+    m <- unitMetrics(z, unitEast(), "ecccBoreal", "plan", 2024L, "t", ...)
+    m$value[m$metric == "fireDisturbedPct"]
+  }
+  expect_equal(pct(zonesAt(oneFire(flat), 2024L)), 50)
+  expect_equal(pct(zonesAt(oneFire(flat), 2024L, fire = f), fire = f), 50)
+  expect_equal(pct(zonesAt(oneFire(tall), 2024L)), 0)
+  expect_error(pct(zonesAt(oneFire(tall), 2024L), fire = f), "fire of the zones")
+  expect_error(pct(zonesAt(oneFire(tall), 2024L, fire = prepared(oneFire(tall))), fire = f),
+               "fire of the zones")
+})
+
+test_that("a prepared fire is for its framework, variant, fire year and window", {
+  # A fire of 2000 counts in all of these calls, with the same shape.
+  x <- oneFire(flat)
+  f <- prepared(x)
+  expect_identical(f$context, list(framework = "ecccBoreal", variant = "plan",
+                                   fireYear = 2024L, windowYears = 40L))
+  expect_error(zonesAt(x, 2024L, "gnwtBoreal2019", fire = f),
+               "prepared for framework ecccBoreal, not gnwtBoreal2019")
+  expect_error(suppressMessages(buildInfluence(
+    x, framework = "ecccBoreal", variant = "plan", year = 2023L,
+    sources = fireTestSources(), fire = f)), "prepared for fireYear 2024, not 2023")
+  fw <- heldFrameworks()
+  fw[framework == "ecccBoreal", fireTreatment := "merged:30"]
+  expect_error(suppressMessages(buildInfluence(
+    x, framework = "ecccBoreal", variant = "plan", year = 2024L, fireYear = 2024L,
+    sources = fireTestSources(), frameworks = fw, fire = f)),
+    "prepared for windowYears 40, not 30")
+  z <- zonesAt(x, 2024L, fire = f)
+  expect_error(unitMetrics(z, unitEast(), "gnwtBoreal2019", "plan", 2024L, "t", fire = f),
+               "prepared for framework ecccBoreal")
+  # The report year is free.
+  expect_equal(nrow(zonesAt(x, 2060L, fire = f)), 1L)
+})
+
+test_that("the object holds one copy of the fire: its tiles, with digests", {
+  f <- prepared(heldFx())
+  expect_identical(names(f), c("tiles", "fires", "zones", "context", "unitAreas"))
+  expect_s4_class(f$tiles, "PackedSpatVector")
+  expect_identical(names(f$fires), c("featureID", "type", "distM", "priority", "quadsegs",
+                                     "shape"))
+  expect_identical(names(f$zones), c("type", "shape"))
+  expect_null(f$unitAreas)
+})
+
+test_that("the fire in each unit is measured once when units are given", {
+  x <- heldFx()
+  f <- prepared(x, units = heldUnits())
+  z <- zonesAt(x, 2035L, fire = f)
+  want <- metricsOf(zonesAt(x, 2035L), 2035L)$value
+  expect_lt(max(abs(metricsOf(z, 2035L, fire = f)$value - want)), 1e-9)
+  # It is read from the object: a changed value shows.
+  g <- f
+  g$unitAreas$m2 <- 0
+  m <- metricsOf(z, 2035L, fire = g)
+  expect_true(all(m$value[m$metric == "fireDisturbedPct"] == 0))
+  # In another order it still fits; a unit of another shape is measured anew.
+  u <- heldUnits()[3:1]
+  swapped <- unitMetrics(z, u, "ecccBoreal", "plan", 2035L, "t", fire = f)
+  expect_lt(max(abs(swapped$value[swapped$unit == "part"] - want[4:6])), 1e-9)
+  u <- unitEast()
+  expect_identical(unitMetrics(z, u, "ecccBoreal", "plan", 2035L, "t", fire = f)$value,
+                   unitMetrics(z, u, "ecccBoreal", "plan", 2035L, "t", fire = prepared(x))$value)
+  expect_error(prepared(x, units = "a"), "units")
+})
+
+test_that("zones or units that only touch the fire give no warning", {
+  # The mine's 500 m zone ends at x 1500, where the fire begins.
+  x <- oneFire(rect(1500, 0, 2500, 1000))
+  m <- terra::vect(rect(0, 0, 1000, 1000), crs = crs)
+  m$featureID <- "h1"
+  x <- addFeatures(x, data.frame(featureID = "h1", type = "mineActive", status = "active",
+                                 yearOn = 2001L, origin = "observed",
+                                 source = "ecccHumanPolys"), m)
+  f <- prepared(x)
+  z <- zonesAt(x, 2024L, fire = f)
+  u <- terra::vect(c(rect(0, 0, 2500, 1000), rect(2500, 0, 3500, 1000)), crs = crs)
+  u$unit <- c("all", "beside")
+  expect_no_warning(m <- unitMetrics(z, u, "ecccBoreal", "plan", 2024L, "t", fire = f))
+  expect_equal(m$value, c(60, 40, 100, 0, 0, 0))
+  expect_no_warning(m <- unitMetrics(zonesAt(x, 2024L), u[2], "ecccBoreal", "plan", 2024L, "t"))
+  expect_equal(m$value, c(0, 0, 0))
 })
 
 test_that("prepared fire is for frameworks that unite fire with the rest", {
@@ -140,6 +238,13 @@ test_that("prepared fire survives saving, so runs can share it", {
                    metricsOf(zonesAt(x, 2035L, fire = f), 2035L, fire = f)$value)
 })
 
+test_that("the zones work without the prepared object too", {
+  # The fire row is the tiles in one shape, whose parts touch.
+  x <- heldFx()
+  z <- zonesAt(x, 2035L, fire = prepared(x))
+  expect_equal(metricsOf(z, 2035L)$value, metricsOf(zonesAt(x, 2035L), 2035L)$value)
+})
+
 test_that("no fire in the window, and fire alone", {
   x <- heldFx(6)
   f <- prepared(x)
@@ -157,7 +262,7 @@ test_that("the tiles hold the whole fire, whatever their size", {
   f <- prepared(heldFx())
   expect_s3_class(f, "preparedFire")
   expect_gt(nrow(terra::unwrap(f$tiles)), 3L)
-  z <- terra::unwrap(f$zones)
+  z <- zonesAt(queryFeatures(heldFx(), type = "fire"), 2024L)
   for (km in c(7, 50, 1000)) {
     t <- cutIntoTiles(z, km * 1000)
     expect_equal(sum(terra::expanse(t, transform = FALSE)), z$area_m2, tolerance = 1e-12)

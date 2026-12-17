@@ -268,10 +268,13 @@
   the land, so its end may be no departure.
 * Fire held at one year is repaired and dissolved once. `prepareFire()` takes the arguments
   of `buildInfluence()`; give its result as `fire` to `buildInfluence()` and
-  `unitMetrics()` in every report year. The results are those of a call without it, with
-  no shape simplified. Both stop if the fire is not the one prepared. Only for framework
+  `unitMetrics()` in every report year. The percentages are those of a call without it,
+  with no shape simplified. The object is for one framework variant, fire year and window,
+  and holds a digest of the exact shape of each fire; both functions stop on any other
+  fire. With `units`, the fire in each unit is measured once as well. Only for framework
   variants with mergeRule `unionFire` and metric `percentDisturbed`. Calls without `fire`
-  work as before.
+  work as before. `digest` is a new import (`reproducible` already needs it).
+* `unitMetrics()` gives no warning when zones and units of a percent metric do not overlap.
 * `arcgisLayer()` reads layers that hold records without geometry (ecccHumanLines,
   layer 181: 8 of 30,178). Such records are taken out of each page before terra reads it,
   because terra dropped every real feature of a page that mixed them. They are left out
