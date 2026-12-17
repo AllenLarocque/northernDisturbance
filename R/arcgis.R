@@ -2,25 +2,30 @@
 #'
 #' Reads every feature of an ArcGIS REST (MapServer or FeatureServer) layer,
 #' page by page, and writes them to `destfile`. The result is complete or
-#' there is an error: the number of features read must equal the layer's
-#' count for `where`, and the file is written to a temporary file in the same
+#' there is an error: every page must hold exactly the records asked for, and
+#' the file is written to a temporary file in the same
 #' folder and then renamed, so a failure never leaves a partial `destfile`
 #' (an existing `destfile` is left as it was).
 #'
 #' Requests: `<url>?f=json` for the layer's `maxRecordCount` and
 #' `objectIdField` (default `OBJECTID`); `<url>/query` with
-#' `returnCountOnly=true` for the count; then pages with `resultOffset`,
-#' `resultRecordCount`, `orderByFields=<objectIdField>`, `outSR=4326` and
-#' `f=geojson`. GeoJSON without a `crs` member is WGS 84 longitude/latitude
+#' `returnCountOnly=true` for the count and with `returnIdsOnly=true` for the
+#' object IDs of `where`, which must agree; then pages by ranges of the sorted IDs
+#' (`(<where>) AND OBJECTID >= a AND OBJECTID <= b`), with
+#' `orderByFields=<objectIdField>`, `outSR=4326` and
+#' `f=geojson`. A page with a record that was not asked for, or with one twice,
+#' stops the call. A page with a record missing is asked once more, then stops
+#' it. So a layer that changes during the download stops the call too. The rows
+#' are in the order of the IDs. GeoJSON without a `crs` member is WGS 84
+#' longitude/latitude
 #' (RFC 7946); each page is read with [terra::vect()], the pages are combined,
 #' and the result is projected to `crs`. The object-ID field is always
-#' requested, so duplicate features across pages are detected.
+#' requested, so that the records can be checked.
 #'
 #' Records without geometry are left out. ArcGIS sends them as a geometry with
 #' no coordinates (layer 181: `{"type":"LineString","coordinates":[]}`; Esri
 #' JSON `"paths":[]`) or as `null`; both count. A message gives their number
-#' and object IDs, and the count check is features read plus records left out
-#' against the server's count. They are taken out of the page text before
+#' and object IDs. They are taken out of the page text before
 #' terra reads it: on a page that mixes empty and real geometries
 #' [terra::vect()] drops the real features (points, lines) or keeps the empty
 #' ones as empty rows (polygons). Only a page that has empty records is
@@ -28,29 +33,28 @@
 #' record has geometry is an error.
 #'
 #' Requests the server cannot answer. A response can be too large to send, for a
-#' page of many records or for one record with very many vertices (layer 109,
-#' `ecccFireHistory`, holds both). So when a page fails (HTTP 5xx, no answer in time, an
-#' ArcGIS error of 500 or more, or a body that is not JSON):
+#' page of many records or for one record with very many vertices. So when a page
+#' fails (HTTP 5xx, no answer in time, an ArcGIS error of 500 or more, or a body
+#' that is not a GeoJSON page):
 #' * a page of several records is split in four, and the parts again, down to
 #'   single records; the pages after it start at the size that worked. A page
-#'   that can be split gets one attempt of 60 seconds (if `fetch` has `retries`
-#'   and `timeout` arguments, as [arcgisFetch()] has);
-#' * a single record that fails with all the attempts of `fetch` is asked with
-#'   its coordinates rounded (`geometryPrecision`) to 8, then 7, then 6
-#'   decimals of a degree. That moves a vertex by less than 1 mm, 1 cm and
-#'   10 cm. A message gives the record's object ID, the decimals and the
-#'   largest shift. No other record is rounded;
-#' * a record that still fails stops the call, naming it.
+#'   that can be split gets one attempt of 60 seconds;
+#' * a single record gets up to four attempts at full precision (two, if the
+#'   body is not a page), in five minutes at most. Then it is asked with its
+#'   coordinates rounded (`geometryPrecision`) to 8, 7 and 6 decimals of a degree,
+#'   ten minutes in all. A message gives the record's object ID, the decimals and an
+#'   estimate of the largest shift (about 1 mm, 1 cm, 10 cm), which assumes that
+#'   the server rounds to the nearest value. No other record is rounded;
+#' * a rounded answer is used only if its geometry is not empty, is of the
+#'   layer's type and has a length or an area. Otherwise, or if the record
+#'   still fails, the call stops, naming it.
 #' A request the server refuses (HTTP 4xx, an ArcGIS error below 500) stops the
-#' call at once.
+#' call at once. The time limits hold if `fetch` has a `timeout` argument and
+#' does as it says; its `retries`, if it has that argument, is set to 0.
 #'
 #' Positions: the server projects to longitude/latitude, and terra back to
-#' `crs`. The two steps do not use the same NAD83 to WGS 84 shift, so a layer
-#' stored in `ESRI:102002` comes out about 1.27 m from its stored position
-#' (measured 2026-12-17 on five layers of the sources registry: 0.74 m west,
-#' 1.03 m north, the same for lines and polygons). Positions of such layers
-#' relative to each other, and areas, are not affected. Reading the stored
-#' coordinates would need `f=json`: GeoJSON is sent in longitude/latitude only.
+#' `crs`. The round trip can shift a layer by about a metre, where the two use
+#' different datum shifts.
 #'
 #' Column types come from the layer metadata's `fields`, not from what GDAL
 #' guesses page by page: integer for `esriFieldTypeOID`, `SmallInteger` and
@@ -107,13 +111,15 @@ arcgisLayer <- function(url, destfile, where = "1=1", outFields = "*",
   if (is.null(count)) fail("count query returned no count")
   count <- as.integer(count)
   if (count == 0L) fail("no features match where = ", where)
+  ids <- objectIds(fetch(queryUrl, list(where = where, returnIdsOnly = "true", f = "json")),
+                   count, oid, fail)
 
   pageDir <- tempfile("arcgisPages")
   dir.create(pageDir)
   on.exit(unlink(pageDir, recursive = TRUE), add = TRUE)
-  read <- readPages(fetch, queryUrl, count, pageSize, pageDir, oid,
+  read <- readPages(fetch, queryUrl, ids, pageSize, pageDir, oid,
                     list(where = where, outFields = outFields, orderByFields = oid,
-                         outSR = "4326"), fail)
+                         outSR = "4326"), esriGeomType(meta$geometryType), fail)
   pages <- Filter(Negate(is.null), lapply(read, `[[`, "vect"))
   emptyIds <- unlist(lapply(read, `[[`, "empty"), use.names = FALSE)
   nEmpty <- length(emptyIds)
@@ -125,10 +131,10 @@ arcgisLayer <- function(url, destfile, where = "1=1", outFields = "*",
     fail("expected ", count, " features, got ", nrow(v), " with geometry and ",
          nEmpty, " without")
   }
-  ids <- c(if (oid %in% names(v)) as.character(v[[oid, drop = TRUE]]), emptyIds)
-  if (anyDuplicated(ids[!is.na(ids)])) {
-    fail("duplicate ", oid, " values across pages")
-  }
+  # Each page holds its own IDs, so only the order within pages can differ.
+  at <- match(idText(v[[oid, drop = TRUE]]), ids)
+  if (anyNA(at) || anyDuplicated(at)) fail(oid, " values changed while reading the pages")
+  if (is.unsorted(at)) v <- v[order(at)]
   if (nEmpty) reportEmptyGeometry(emptyIds, oid, url)
   v <- terra::project(v, crs)
   writeVectorAtomic(v, destfile)
@@ -136,112 +142,194 @@ arcgisLayer <- function(url, destfile, where = "1=1", outFields = "*",
 }
 
 # Seconds allowed for a page that can still be split. The largest pages that
-# come through (about 32 MB) take about 25 s; a failure takes 105 s or more.
+# come through (about 32 MB) take about 25 s; a failure can take minutes.
 splitPageTimeout <- 60
+# Seconds allowed for all attempts at a single record, and for those of them at
+# full precision. No attempt gets more than `attemptTimeout`.
+recordTimeLimit <- 600
+fullPrecisionTimeLimit <- 300
+attemptTimeout <- 300
 # Decimals of a degree tried, in this order, for a record that fails alone.
 coordinateDecimals <- c(8L, 7L, 6L)
 
-# Reads records 1 to `count` in pages of at most `pageSize`, splitting a page
+# The clock and the wait between attempts, replaceable for tests.
+arcgisNow <- function() as.numeric(Sys.time())
+arcgisPause <- function(seconds) Sys.sleep(seconds)
+
+# Object IDs as text, in full ("100000", not "1e+05").
+idText <- function(x) format(x, scientific = FALSE, trim = TRUE, digits = 15)
+
+# The layer's object IDs from a returnIdsOnly response, sorted, as text. Stops
+# unless there are `count` different ones.
+objectIds <- function(txt, count, oid, fail) {
+  ids <- unlist(arcgisCheckBody(txt)$objectIds)
+  if (length(ids) != count) {
+    fail("the server counts ", count, " records but lists ", length(ids), " ", oid, " values")
+  }
+  if (!is.numeric(ids) || anyNA(ids)) fail("the server lists ", oid, " values that are not numbers")
+  if (anyDuplicated(ids)) fail("the server's list of ", oid, " values repeats some")
+  idText(sort(ids))
+}
+
+# terra's name of an Esri geometry type, or NA if it is not given.
+esriGeomType <- function(type) {
+  map <- c(esriGeometryPoint = "points", esriGeometryMultipoint = "points",
+           esriGeometryPolyline = "lines", esriGeometryPolygon = "polygons")
+  if (is.null(type)) NA_character_ else unname(map[type])
+}
+
+# Reads the records `ids` (sorted) in pages of at most `pageSize`, splitting a page
 # the server cannot answer (see arcgisLayer()). `params` are the query
-# parameters common to every page. Returns a list of readPage() results in
-# record order.
-readPages <- function(fetch, queryUrl, count, pageSize, pageDir, oid, params, fail) {
-  ask <- function(off, n, ..., quick = FALSE) {
-    query <- c(params, list(resultOffset = as.character(off),
-                            resultRecordCount = as.character(n)), list(...))
-    opts <- if (quick) {
-      o <- list(timeout = splitPageTimeout, retries = 0)
-      o[names(o) %in% names(formals(fetch))]
+# parameters common to every page; `geomType` is the layer's (see
+# esriGeomType()). Returns a list of readPage() results in record order.
+readPages <- function(fetch, queryUrl, ids, pageSize, pageDir, oid, params, geomType, fail) {
+  # The page of ids[i], with the time left until `until`. A page with records
+  # missing is asked once more.
+  page <- function(i, until, digits = NULL) {
+    want <- ids[i]
+    query <- params
+    query$where <- paste0("(", params$where, ") AND ", oid, " >= ", want[1L], " AND ", oid,
+                          " <= ", want[length(want)])
+    query <- c(query, list(returnGeometry = "true", f = "geojson"),
+               if (!is.null(digits)) list(geometryPrecision = as.character(digits)))
+    again <- FALSE
+    repeat {
+      limits <- list(timeout = max(1, min(attemptTimeout, until - arcgisNow())), retries = 0)
+      txt <- do.call(fetch, c(list(queryUrl, query),
+                              limits[names(limits) %in% names(formals(fetch))]))
+      out <- readPage(txt, want, file.path(pageDir, paste0("page", want[1L], ".geojson")),
+                      oid, fail)
+      if (!length(out$missing)) return(out)
+      if (again) {
+        fail("the server answered without ", oid, " ", idList(out$missing),
+             ", which it lists; asked twice")
+      }
+      again <- TRUE
     }
-    do.call(fetch, c(list(queryUrl, query), opts))
   }
-  page <- function(off, n, ...) {
-    readPage(ask(off, n, returnGeometry = "true", f = "geojson", ...),
-             off, n, pageDir, oid, fail)
-  }
+  done <- list()
+  keep <- function(out) done[[length(done) + 1L]] <<- out
   largest <- 0L  # the largest page read so far in the current range
-  readRange <- function(off, n) {
-    if (n == 1L) {
-      out <- list(readRecord(off, page, ask, oid, fail))
-      largest <<- max(largest, 1L)
-      return(out)
+  readRange <- function(i) {
+    n <- length(i)
+    out <- if (n == 1L) {
+      readRecord(ids[i], function(...) page(i, ...), oid, geomType, fail)
+    } else {
+      tryCatch(page(i, arcgisNow() + splitPageTimeout), arcgisServerFailure = function(e) NULL)
     }
-    out <- tryCatch(page(off, n, quick = TRUE), arcgisServerFailure = function(e) NULL)
     if (!is.null(out)) {
+      keep(out)
       largest <<- max(largest, n)
-      return(list(out))
+    } else {
+      for (part in split(i, (seq_len(n) - 1L) %/% ceiling(n / 4))) readRange(part)
     }
-    step <- as.integer(ceiling(n / 4))
-    starts <- seq(0L, n - 1L, by = step)
-    do.call(c, lapply(starts, function(s) readRange(off + s, min(step, n - s))))
   }
-  out <- list()
-  off <- 0L
+  from <- 1L
   size <- pageSize
-  while (off < count) {
-    n <- min(size, count - off)
+  while (from <= length(ids)) {
+    to <- min(from + size - 1L, length(ids))
     largest <- 0L
-    out <- c(out, readRange(off, n))
-    off <- off + n
-    if (largest < n) size <- largest
+    readRange(from:to)
+    if (largest < to - from + 1L) size <- largest
+    from <- to + 1L
   }
-  out
+  done
 }
 
 # One page's text as list(vect = its features with geometry, or NULL; empty =
-# the IDs of its records without).
-readPage <- function(txt, off, n, pageDir, oid, fail) {
+# the IDs of its records without; missing = the IDs of `want` it does not
+# hold). Stops on a record that is not in `want`, or is there twice. `file`
+# is where the page is kept for terra.
+readPage <- function(txt, want, file, oid, fail) {
   body <- arcgisCheckBody(txt)
   if (!is.list(body$features)) {
-    fail("page at offset ", off, " has no \"features\" list")
+    arcgisServerFailure("ArcGIS response has no \"features\" list: ", substr(txt, 1, 200),
+                        class = "arcgisWrongBody")
   }
+  got <- vapply(seq_along(body$features), function(k) featureId(body$features[[k]], oid, k),
+                character(1))
+  if (!all(got %in% want)) {
+    fail("the server sent records with ", oid, " ", idList(setdiff(got, want)),
+         " that were not asked for (asked: ", want[1L], " to ", want[length(want)], ")")
+  }
+  if (anyDuplicated(got)) {
+    fail("the server sent ", oid, " ", idList(unique(got[duplicated(got)])), " more than once")
+  }
+  missing <- setdiff(want, got)
+  if (length(missing)) return(list(vect = NULL, empty = character(0), missing = missing))
   # Records without geometry never reach terra: see dropEmptyGeometry().
-  split <- dropEmptyGeometry(body, oid, off)
-  if (!length(split$body$features)) {
-    return(list(vect = NULL, empty = split$empty))
+  split <- dropEmptyGeometry(body, got)
+  v <- if (length(split$body$features)) {
+    if (length(split$empty)) txt <- pageJson(split$body)
+    writeLines(txt, file, useBytes = TRUE)
+    # DATE_AS_STRING: keep GDAL from guessing dates from text; types are set
+    # from the layer metadata in combinePages().
+    terra::vect(file, opts = "DATE_AS_STRING=YES")
   }
-  if (length(split$empty)) txt <- pageJson(split$body)
-  pageFile <- file.path(pageDir, paste0("page", off, "_", n, ".geojson"))
-  writeLines(txt, pageFile, useBytes = TRUE)
-  # DATE_AS_STRING: keep GDAL from guessing dates from text; types are set
-  # from the layer metadata in combinePages().
-  list(vect = terra::vect(pageFile, opts = "DATE_AS_STRING=YES"), empty = split$empty)
+  list(vect = v, empty = split$empty, missing = missing)
 }
 
-# The record at offset `off`, at full precision if the server can, else with
-# rounded coordinates and a message. `page` and `ask` are those of readPages().
-readRecord <- function(off, page, ask, oid, fail) {
+# The single record `id`, at full precision if the server can, else with
+# rounded coordinates and a message. `page(until, digits)` asks for it.
+readRecord <- function(id, page, oid, geomType, fail) {
+  end <- arcgisNow() + recordTimeLimit
   err <- NULL
-  get <- function(...) {
-    tryCatch(page(off, 1L, ...), arcgisServerFailure = function(e) {
-      err <<- e
-      NULL
-    })
+  # Up to `tries` attempts before `until`; two, if the body is not a page. NULL
+  # if none worked.
+  attempt <- function(digits, tries, until) {
+    wrong <- 0L
+    for (k in seq_len(tries)) {
+      if (k > 1L) arcgisPause(2^(k - 2L))
+      if (arcgisNow() >= until) break
+      out <- tryCatch(page(until, digits), arcgisServerFailure = function(e) e)
+      if (!inherits(out, "arcgisServerFailure")) return(out)
+      err <<- out
+      wrong <- wrong + inherits(out, "arcgisWrongBody")
+      if (wrong == 2L) break
+    }
+    NULL
   }
-  out <- get()
+  out <- attempt(NULL, 4L, arcgisNow() + fullPrecisionTimeLimit)
   if (!is.null(out)) return(out)
-  # Its ID, asked without the geometry the server fails on.
-  id <- tryCatch({
-    b <- arcgisCheckBody(ask(off, 1L, returnGeometry = "false", f = "json"))
-    format(b$features[[1L]]$attributes[[oid]], scientific = FALSE)
-  }, error = function(e) paste0("(unknown: record ", off + 1L, " in ", oid, " order)"))
-  for (digits in coordinateDecimals) {
-    out <- get(geometryPrecision = as.character(digits))
+  for (j in seq_along(coordinateDecimals)) {
+    digits <- coordinateDecimals[j]
+    # An equal share of the time that is left.
+    share <- (end - arcgisNow()) / (length(coordinateDecimals) - j + 1L)
+    out <- attempt(digits, 2L, arcgisNow() + share)
     if (is.null(out)) next
-    # Rounding moves each coordinate by at most half a unit; a degree is at
-    # most 111.7 km.
+    checkRounded(out$vect, geomType, function(...) {
+      fail("the server cannot send ", oid, " ", id, " at full coordinate precision, and with ",
+           digits, " decimals of a degree ", ...)
+    })
+    # Rounding to the nearest value moves each coordinate by at most half a
+    # unit; a degree is at most 111.7 km.
     shift <- sqrt(2) * 0.5 * 10^-digits * 111700
     message("arcgisLayer: the server cannot send ", oid, " ", id, " at full coordinate ",
-            "precision; read with ", digits, " decimals of a degree, which moves its ",
-            "vertices by less than ", format(signif(shift, 2), scientific = FALSE), " m")
+            "precision; read with ", digits, " decimals of a degree. The shift of its vertices ",
+            "is estimated at up to ", format(signif(shift, 2), scientific = FALSE), " m")
     return(out)
   }
-  fail("the server cannot send ", oid, " ", id, ", not even with ", digits,
-       " decimals of a degree: ", conditionMessage(err))
+  fail("the server cannot send ", oid, " ", id, ", at full coordinate precision or rounded to ",
+       paste(coordinateDecimals, collapse = ", "), " decimals of a degree: ",
+       conditionMessage(err))
+}
+
+# Stops unless `v`, a record read with rounded coordinates, is a usable
+# geometry of the layer's type.
+checkRounded <- function(v, geomType, fail) {
+  if (is.null(v)) fail("it has no geometry")
+  type <- terra::geomtype(v)
+  if (!is.na(geomType) && type != geomType) {
+    fail("its geometry is ", type, ", where the layer has ", geomType)
+  }
+  size <- switch(type, polygons = sum(terra::expanse(v)), lines = sum(terra::perim(v)), 1)
+  if (!is.finite(size) || size <= 0 || !all(is.finite(terra::crds(v)))) {
+    fail("its geometry collapsed (no ", if (type == "lines") "length" else "area", ")")
+  }
 }
 
 # Splits a parsed GeoJSON page (as from arcgisCheckBody()) into the features
-# with geometry and the IDs of those without. Returns list(body = the page
+# with geometry and the IDs of those without. `ids` are the IDs of its records. Returns list(body = the page
 # with only the features that have geometry, empty = character vector of the
 # empty records' IDs, in page order).
 #
@@ -253,16 +341,10 @@ readRecord <- function(off, page, ask, oid, fail) {
 # the real ones but also the null records as empty rows (ecccHumanLines, layer
 # 181: 8 of 30,178 records). Taking them out before terra sees the page fixes
 # both.
-dropEmptyGeometry <- function(body, oid, off) {
-  feats <- body$features
-  empty <- vapply(feats, function(f) geometryIsEmpty(f$geometry), logical(1))
-  ids <- character(0)
-  if (any(empty)) {
-    ids <- vapply(which(empty), function(k) featureId(feats[[k]], oid, off, k),
-                  character(1))
-    body$features <- feats[!empty]
-  }
-  list(body = body, empty = ids)
+dropEmptyGeometry <- function(body, ids) {
+  empty <- vapply(body$features, function(f) geometryIsEmpty(f$geometry), logical(1))
+  body$features <- body$features[!empty]
+  list(body = body, empty = ids[empty])
 }
 
 # TRUE for a GeoJSON geometry that is null, has no coordinates (what the server
@@ -278,12 +360,10 @@ geometryIsEmpty <- function(g) {
 
 # The record's object ID as text: its `oid` property, else the feature `id`,
 # else its place in the page.
-featureId <- function(f, oid, off, k) {
+featureId <- function(f, oid, k) {
   id <- f$properties[[oid]] %||% f$id
-  if (is.null(id) || length(id) != 1L || is.na(id)) {
-    return(paste0("(unknown: page offset ", off, ", record ", k, ")"))
-  }
-  if (is.numeric(id)) format(id, scientific = FALSE, trim = TRUE) else as.character(id)
+  if (is.null(id) || length(id) != 1L || is.na(id)) return(paste0("(unknown: record ", k, ")"))
+  if (is.numeric(id)) idText(id) else as.character(id)
 }
 
 # JSON text of a parsed page. 17 significant digits read back as the same
@@ -339,7 +419,7 @@ esriFieldTypes <- function(fields) {
 #'
 #' A failure of the server (after the retries), or a body that is not JSON (a
 #' server can send an HTML error page with HTTP 200), is an error of class
-#' `arcgisServerFailure`; [arcgisLayer()] then asks for less.
+#' `arcgisServerFailure`; [arcgisLayer()] then asks again, or for less.
 #'
 #' @param url Request URL, without a query string.
 #' @param query Named list of query parameters, each a single non-`NA` value
@@ -385,8 +465,10 @@ arcgisFetch <- function(url, query = list(), timeout = 300, retries = 3,
 }
 
 # An error saying that the server failed, as opposed to refusing the request.
-arcgisServerFailure <- function(...) {
-  stop(structure(class = c("arcgisServerFailure", "error", "condition"),
+# `class` adds a class before that: arcgisWrongBody for an answer with HTTP 200
+# that is not what was asked for, such as an HTML page.
+arcgisServerFailure <- function(..., class = NULL) {
+  stop(structure(class = c(class, "arcgisServerFailure", "error", "condition"),
                  list(message = paste0(...), call = NULL)))
 }
 
@@ -446,7 +528,7 @@ arcgisCheckBody <- function(txt) {
   body <- tryCatch(jsonlite::parse_json(txt, simplifyVector = FALSE),
                    error = function(e) {
                      arcgisServerFailure("ArcGIS response is not JSON: ",
-                                         substr(txt, 1, 200))
+                                         substr(txt, 1, 200), class = "arcgisWrongBody")
                    })
   if (is.list(body) && !is.null(names(body)) && "error" %in% names(body)) {
     e <- body$error

@@ -250,13 +250,15 @@
     Appendix B's past-mine class and need corrections per record.
 * `adaptILC()` fills a missing (or 0) `LinearWidth_m` with twice the `half_width` of the
   same record, and stops on a line with neither whose type has no `defaultWidthM`.
-* `arcgisLayer()` reads layers whose records are too large for the server, such as the
-  yearly fire layer (`ecccFireHistory`, layer 109). A page the server cannot answer is
-  split down to single records. A record that fails alone is asked with its coordinates
-  rounded to 8, 7 or 6 decimals of a degree, with a message giving its ID, the decimals
-  and the largest shift (under 1 mm, 1 cm, 10 cm); one that still fails stops the call. A
-  refused request stops at once. Failures of the server are errors of class
-  `arcgisServerFailure`. Pages the server answers are read as before.
+* `arcgisLayer()` reads layers whose pages or records are too large for one response. A page
+  that fails is split down to single records. A record that fails alone is asked with its
+  coordinates rounded to 8, 7 or 6 decimals of a degree, within ten minutes in all; a
+  message gives its ID, the decimals and the estimated shift (about 1 mm, 1 cm, 10 cm).
+  It stops if the rounded geometry is empty, of another type, or collapsed, or if the
+  record still fails. Refused requests stop at once.
+* `arcgisLayer()` asks for records by object ID, from the layer's own list, and no longer by
+  position. A page with a record missing, added or repeated stops the call; before, only
+  the total was checked.
 * Fixed: `adaptILC()` took `YearOffOrChanged` as the first year every feature is absent.
   It is 2025 on every `Current` ILC record, so an ILC run for 2025 or later returned 0 km2
   without an error. Adapt saved ILC features again from their layers.

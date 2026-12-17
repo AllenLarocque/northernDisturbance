@@ -41,6 +41,21 @@ geojsonPoints <- function(ids, empty = integer(0), type = "point",
          paste(feats, collapse = ","), "]}")
 }
 
+# The first and last OBJECTID a page request asks for.
+askedIds <- function(query) {
+  m <- regmatches(query$where, regexec(
+    "^\\((.*)\\) AND OBJECTID >= ([0-9]+) AND OBJECTID <= ([0-9]+)$", query$where))[[1]]
+  as.numeric(m[3:4])
+}
+idsBody <- function(ids) {
+  sprintf('{"objectIdFieldName":"OBJECTID","objectIds":[%s]}',
+          paste(format(ids, scientific = FALSE, trim = TRUE), collapse = ","))
+}
+# No waiting between attempts.
+noPause <- function(env = parent.frame()) {
+  local_mocked_bindings(arcgisPause = function(seconds) NULL, .env = env)
+}
+
 # A fetch(url, query) that serves `served` features (OBJECTID 1..served)
 # while reporting `count`. Records every call in env$calls. Features in `empty`
 # have no geometry (see geojsonPoints()); `count` includes them, as ArcGIS does.
@@ -62,12 +77,12 @@ fakeFetch <- function(count, served = count, maxRecordCount = 1000,
     if (identical(query$returnCountOnly, "true")) {
       return(sprintf('{"count":%d}', count))
     }
+    if (identical(query$returnIdsOnly, "true")) return(idsBody(seq_len(count)))
     stopifnot(identical(query$f, "geojson"),
               identical(query$orderByFields, "OBJECTID"))
-    off <- as.integer(query$resultOffset)
-    n <- as.integer(query$resultRecordCount)
     ids <- seq_len(served)
-    geojsonPoints(ids[ids > off & ids <= off + n], empty = empty, type = type,
+    want <- askedIds(query)
+    geojsonPoints(ids[ids >= want[1] & ids <= want[2]], empty = empty, type = type,
                   emptyGeom = emptyGeom)
   }
 }
@@ -125,7 +140,7 @@ test_that("pageSize defaults to the layer's maxRecordCount", {
   arcgisLayer(fakeLayerUrl, dest, fetch = fakeFetch(5, maxRecordCount = 3, env = env))
   pages <- pageCalls(env)
   expect_length(pages, 2L)
-  expect_identical(pages[[1]]$resultRecordCount, "3")
+  expect_identical(askedIds(pages[[1]]), c(1, 3))
   expect_equal(nrow(terra::vect(dest)), 5L)
 })
 
@@ -142,12 +157,12 @@ test_that("an error body errors and leaves no destfile and no temp file", {
   expect_length(list.files(dir, all.files = TRUE, no.. = TRUE), 0L)
 })
 
-test_that("a short page errors with the expected count and leaves no file", {
+test_that("a short page errors with the missing record and leaves no file", {
   dir <- withr::local_tempdir()
   dest <- file.path(dir, "layer.gpkg")
   expect_error(arcgisLayer(fakeLayerUrl, dest, pageSize = 2,
                            fetch = fakeFetch(5, served = 4)),
-               "expected 5")
+               "without OBJECTID 5")
   expect_false(file.exists(dest))
   expect_length(list.files(dir, all.files = TRUE, no.. = TRUE), 0L)
 })
@@ -205,7 +220,7 @@ test_that("getSourceLayer fails on a failed download and leaves no file", {
   src$url <- fakeLayerUrl
   withr::local_options(reproducible.verbose = -2)
   expect_error(getSourceLayer("cldfRAA", dir, overrides = list(sources = src)),
-               "expected 5")
+               "without OBJECTID 5")
   expect_false(file.exists(file.path(dir, "cldfRAA.gpkg")))
   # The download ran once: a failure is not retried request by request.
   expect_length(Filter(function(q) identical(q$returnCountOnly, "true"), env$calls), 1L)
@@ -229,7 +244,8 @@ test_that("column types are widened across pages, not coerced to page 1's", {
   fetch <- function(url, query) {
     if (identical(url, fakeLayerUrl)) return('{"maxRecordCount":1}')
     if (identical(query$returnCountOnly, "true")) return('{"count":2}')
-    pageText[as.integer(query$resultOffset) + 1L]
+    if (identical(query$returnIdsOnly, "true")) return(idsBody(1:2))
+    pageText[askedIds(query)[1]]
   }
   dest <- withr::local_tempfile(fileext = ".gpkg")
   arcgisLayer(fakeLayerUrl, dest, fetch = fetch)
@@ -260,7 +276,8 @@ onePerPageFetch <- function(pages, fields) {
     if (identical(query$returnCountOnly, "true")) {
       return(sprintf('{"count":%d}', length(pages)))
     }
-    pages[as.integer(query$resultOffset) + 1L]
+    if (identical(query$returnIdsOnly, "true")) return(idsBody(seq_along(pages)))
+    pages[askedIds(query)[1]]
   }
 }
 
@@ -318,7 +335,7 @@ test_that("a value that does not fit the metadata type stops", {
 })
 
 test_that("the object-ID field is always requested, so repeated pages are caught", {
-  # A broken server that ignores resultOffset (every page is the first) and
+  # A broken server that ignores the IDs asked for (every page is the first) and
   # returns only the requested fields.
   requested <- character(0)
   fetch <- function(url, query) {
@@ -326,6 +343,7 @@ test_that("the object-ID field is always requested, so repeated pages are caught
       return('{"objectIdField":"OBJECTID","maxRecordCount":2}')
     }
     if (identical(query$returnCountOnly, "true")) return('{"count":4}')
+    if (identical(query$returnIdsOnly, "true")) return(idsBody(1:4))
     requested <<- c(requested, query$outFields)
     fields <- strsplit(query$outFields, ",")[[1]]
     feats <- vapply(1:2, function(i) {
@@ -339,7 +357,7 @@ test_that("the object-ID field is always requested, so repeated pages are caught
   }
   dest <- withr::local_tempfile(fileext = ".gpkg")
   expect_error(arcgisLayer(fakeLayerUrl, dest, outFields = "RAA", fetch = fetch),
-               "duplicate OBJECTID")
+               "OBJECTID 1, 2 that were not asked for")
   expect_true(all(requested == "RAA,OBJECTID"))
   expect_false(file.exists(dest))
 })
@@ -550,11 +568,11 @@ test_that("no empty records: no message, and the pages are used as they came", {
 test_that("the count check adds the empty records to those read", {
   dir <- withr::local_tempdir()
   dest <- file.path(dir, "layer.gpkg")
-  # The server reports 8 but serves 7 (one of them empty): 6 read + 1 empty != 8.
+  # The server lists 8 but serves 7, one of them empty.
   expect_error(suppressMessages(
     arcgisLayer(fakeLayerUrl, dest, pageSize = 3,
                 fetch = fakeFetch(8, served = 7, empty = 4L))),
-    "expected 8 features, got 6 with geometry and 1 without")
+    "without OBJECTID 8")
   expect_false(file.exists(dest))
   expect_length(list.files(dir, all.files = TRUE, no.. = TRUE), 0L)
 })
@@ -569,19 +587,18 @@ test_that("every record empty is an error, not an empty file", {
   expect_false(file.exists(dest))
 })
 
-test_that("an empty record repeated on two pages is caught as a duplicate", {
+test_that("an empty record repeated on two pages is caught", {
   # Page 2 starts with OBJECTID 3 again, which has no geometry on either page.
   dup <- function(url, query) {
     if (identical(query$f, "geojson")) {
-      off <- as.integer(query$resultOffset)
-      return(geojsonPoints(if (off == 0L) 1:3 else c(3L, 4L, 5L), empty = 3L))
+      return(geojsonPoints(if (askedIds(query)[1] == 1) 1:3 else c(3L, 4L, 5L), empty = 3L))
     }
     fakeFetch(6)(url, query)
   }
   dest <- withr::local_tempfile(fileext = ".gpkg")
   expect_error(suppressMessages(arcgisLayer(fakeLayerUrl, dest, pageSize = 3,
                                             fetch = dup)),
-               "duplicate OBJECTID")
+               "OBJECTID 3 that were not asked for")
 })
 
 test_that("a long list of empty records is shortened in the message", {
@@ -622,6 +639,7 @@ test_that("kept records come through a rewritten page unchanged", {
     function(url, query) {
       if (identical(url, fakeLayerUrl)) return(meta)
       if (identical(query$returnCountOnly, "true")) return(sprintf('{"count":%d}', count))
+      if (identical(query$returnIdsOnly, "true")) return(idsBody(seq_len(count)))
       pageText
     }
   }
@@ -659,51 +677,69 @@ test_that("getSourceLayer reads a local file with no empty record as before", {
 })
 
 # Pages and records the server cannot answer because the response is too large,
-# as for layer 109 (ecccFireHistory).
+# and answers that are not what was asked for.
 
-# A server that fails on a page of more than `maxOk` records, and on any page
-# holding a record of `heavy` (a named vector: OBJECTID = the most decimals it
-# can be asked with; -1 = never). `failure` is the body it answers with, or a
-# function that signals the failure. Features are points with 17 digits that
-# are rounded when geometryPrecision is given, as ArcGIS does.
+# A server with records `ids` that fails on a page of more than `maxOk` records,
+# and on any page holding a record of `heavy` (a named vector: OBJECTID = the
+# most decimals it can be asked with; -1 = never). `failure` is the body it
+# answers with, or a function that signals the failure. Features are points
+# with 17 digits that are rounded when geometryPrecision is given. `alter` gets
+# the features of a page (a named list of their JSON) and the query, and
+# returns the features to send.
 heavyFetch <- function(count, maxOk = Inf, heavy = numeric(0),
                        failure = '{"error":{"code":500,"message":"too big"}}',
-                       env = new.env(), empty = integer(0)) {
+                       env = new.env(), empty = integer(0), ids = 100 + seq_len(count),
+                       alter = function(feats, query) feats, geometryType = NULL) {
   env$calls <- list()
   function(url, query) {
     env$calls[[length(env$calls) + 1L]] <- query
     if (identical(url, fakeLayerUrl)) {
-      return(paste0('{"objectIdField":"OBJECTID","maxRecordCount":1000,"fields":[',
-                    '{"name":"OBJECTID","type":"esriFieldTypeOID"}]}'))
+      return(paste0('{"objectIdField":"OBJECTID","maxRecordCount":1000,',
+                    if (!is.null(geometryType)) sprintf('"geometryType":"%s",', geometryType),
+                    '"fields":[{"name":"OBJECTID","type":"esriFieldTypeOID"}]}'))
     }
-    if (identical(query$returnCountOnly, "true")) return(sprintf('{"count":%d}', count))
-    off <- as.integer(query$resultOffset)
-    n <- as.integer(query$resultRecordCount)
-    ids <- 100L + seq_len(count)
-    ids <- ids[seq_len(count) > off & seq_len(count) <= off + n]
-    if (identical(query$returnGeometry, "false")) {
-      return(sprintf('{"features":[{"attributes":{"OBJECTID":%d}}]}', ids[1]))
+    if (identical(query$returnCountOnly, "true")) {
+      return(sprintf('{"count":%d}', length(ids)))
     }
+    if (identical(query$returnIdsOnly, "true")) return(idsBody(ids))
+    want <- askedIds(query)
+    on <- ids[ids >= want[1] & ids <= want[2]]
     digits <- if (is.null(query$geometryPrecision)) 17 else as.numeric(query$geometryPrecision)
-    limit <- heavy[as.character(ids)]
-    if (length(ids) > maxOk || any(digits > limit, na.rm = TRUE)) {
+    limit <- heavy[as.character(on)]
+    if (length(on) > maxOk || any(digits > limit, na.rm = TRUE)) {
       return(if (is.function(failure)) failure() else failure)
     }
-    feats <- vapply(ids, function(i) {
-      xy <- round(c(-115 + i / 1000 + 0.1234567891234, 62.1234567891234), digits)
-      geom <- if (i %in% empty) "null" else
-        sprintf('{"type":"Point","coordinates":[%.15g,%.15g]}', xy[1], xy[2])
-      sprintf('{"type":"Feature","id":%d,"geometry":%s,"properties":{"OBJECTID":%d}}',
-              i, geom, i)
-    }, character(1))
-    paste0('{"type":"FeatureCollection","features":[', paste(feats, collapse = ","), "]}")
+    feats <- lapply(on, function(i) {
+      xy <- round(c(-115 + i / 1e6 + 0.1234567891234, 62.1234567891234), digits)
+      feature(i, if (i %in% empty) "null" else
+        sprintf('{"type":"Point","coordinates":[%.15g,%.15g]}', xy[1], xy[2]))
+    })
+    names(feats) <- on
+    page(alter(feats, query))
   }
 }
+feature <- function(id, geometry) {
+  sprintf('{"type":"Feature","id":%.0f,"geometry":%s,"properties":{"OBJECTID":%.0f}}',
+          id, geometry, id)
+}
+page <- function(feats) {
+  paste0('{"type":"FeatureCollection","features":[', paste(unlist(feats), collapse = ","), "]}")
+}
+point <- '{"type":"Point","coordinates":[-115,62]}'
 
 geomCalls <- function(env) {
   Filter(function(q) identical(q$returnGeometry, "true"), env$calls)
 }
+precisions <- function(env) unlist(lapply(geomCalls(env), `[[`, "geometryPrecision"))
 lonlat <- function(v) terra::crds(terra::project(v, "EPSG:4326"))
+# Runs arcgisLayer() to a file in an own folder; expects an error matching
+# `pattern`, and no file left.
+expectNoLayer <- function(pattern, ...) {
+  dir <- withr::local_tempdir()
+  expect_error(suppressMessages(arcgisLayer(fakeLayerUrl, file.path(dir, "layer.gpkg"), ...)),
+               pattern)
+  expect_length(list.files(dir, all.files = TRUE, no.. = TRUE), 0L)
+}
 
 test_that("a page the server cannot answer is split until its parts are read", {
   env <- new.env()
@@ -711,15 +747,75 @@ test_that("a page the server cannot answer is split until its parts are read", {
   expect_no_message(arcgisLayer(fakeLayerUrl, dest, pageSize = 40,
                                 fetch = heavyFetch(100, maxOk = 10, env = env)))
   expect_identical(readBack(dest)$OBJECTID, 101:200)  # all, once, in order
-  q <- geomCalls(env)
   # Full precision is never given up for a page that can be split.
-  expect_true(all(vapply(q, function(x) is.null(x$geometryPrecision), logical(1))))
+  expect_null(precisions(env))
   # One failing page; the pages after it start at the size that worked.
-  sizes <- as.integer(vapply(q, `[[`, "", "resultRecordCount"))
-  expect_identical(sizes, c(40L, rep(10L, 10L)))
+  sizes <- vapply(geomCalls(env), function(q) diff(askedIds(q)) + 1, numeric(1))
+  expect_identical(sizes, c(40, rep(10, 10)))
+})
+
+test_that("records are asked by ID: gaps, any order, large IDs and the caller's where", {
+  env <- new.env()
+  dest <- withr::local_tempfile(fileext = ".gpkg")
+  ids <- c(100000, 7, 99999, 2000000, 100001, 12)
+  arcgisLayer(fakeLayerUrl, dest, pageSize = 2, where = "A = 1 OR B = 2",
+              fetch = heavyFetch(ids = ids, env = env))
+  expect_equal(readBack(dest)$OBJECTID, sort(ids))
+  w <- vapply(geomCalls(env), `[[`, "", "where")
+  expect_identical(w, paste0("(A = 1 OR B = 2) AND OBJECTID >= ", c("7", "99999", "100001"),
+                             " AND OBJECTID <= ", c("12", "100000", "2000000")))
+  other <- Filter(function(q) !is.null(q$returnIdsOnly) || !is.null(q$returnCountOnly),
+                  env$calls)
+  expect_true(all(vapply(other, `[[`, "", "where") == "A = 1 OR B = 2"))
+})
+
+test_that("an ID list that does not fit the count, or repeats an ID, stops", {
+  listing <- function(ids) {
+    inner <- heavyFetch(4)
+    function(url, query) {
+      if (identical(query$returnIdsOnly, "true")) idsBody(ids) else inner(url, query)
+    }
+  }
+  expectNoLayer("4 records but lists 3", fetch = listing(101:103))
+  expectNoLayer("repeat", fetch = listing(c(101, 102, 102, 104)))
+})
+
+test_that("a page with a record missing, added or repeated stops, whatever the total", {
+  # 101 alone, then 103, 104 and 998: four records in all, as many as expected.
+  swap <- function(feats, query) {
+    if ("102" %in% names(feats)) feats["101"] else c(feats, feature(998, point))
+  }
+  expectNoLayer("without OBJECTID 102", pageSize = 2, fetch = heavyFetch(4, alter = swap))
+  expectNoLayer("OBJECTID 998 that were not asked for", pageSize = 4,
+                fetch = heavyFetch(4, alter = function(f, q) c(f, feature(998, point))))
+  expectNoLayer("OBJECTID 103 more than once", pageSize = 4,
+                fetch = heavyFetch(4, alter = function(f, q) c(f, f["103"])))
+  # The same for the parts of a split page.
+  expectNoLayer("without OBJECTID 102", pageSize = 4,
+                fetch = heavyFetch(4, maxOk = 1, alter = function(f, q) f[names(f) != "102"]))
+})
+
+test_that("a page that came back short is asked once more", {
+  n <- 0L
+  once <- function(feats, query) {
+    n <<- n + 1L
+    if (n == 1L) feats[-2] else feats
+  }
+  dest <- withr::local_tempfile(fileext = ".gpkg")
+  arcgisLayer(fakeLayerUrl, dest, pageSize = 4, fetch = heavyFetch(4, alter = once))
+  expect_identical(readBack(dest)$OBJECTID, 101:104)
+  expect_identical(n, 2L)
+  n <- 0L
+  expectNoLayer("without OBJECTID 102", pageSize = 4,
+                fetch = heavyFetch(4, alter = function(f, q) {
+                  n <<- n + 1L
+                  f[-2]
+                }))
+  expect_identical(n, 2L)
 })
 
 test_that("a record that fails alone is asked with rounded coordinates, and reported", {
+  noPause()
   env <- new.env()
   dest <- withr::local_tempfile(fileext = ".gpkg")
   full <- withr::local_tempfile(fileext = ".gpkg")
@@ -730,7 +826,7 @@ test_that("a record that fails alone is asked with rounded coordinates, and repo
   expect_length(msgs, 1L)
   expect_match(msgs, "OBJECTID 117")
   expect_match(msgs, "8 decimals")
-  expect_match(msgs, "less than 0.00079 m", fixed = TRUE)
+  expect_match(msgs, "estimated at up to 0.00079 m", fixed = TRUE)
   v <- readBack(dest)
   expect_identical(v$OBJECTID, 101:130)
   # Only that record is rounded; the others are what the server has.
@@ -741,35 +837,55 @@ test_that("a record that fails alone is asked with rounded coordinates, and repo
   expect_lt(shift, 0.00079)
   rounded <- Filter(function(q) !is.null(q$geometryPrecision), geomCalls(env))
   expect_length(rounded, 1L)
-  expect_identical(rounded[[1]]$resultRecordCount, "1")
+  expect_identical(askedIds(rounded[[1]]), c(117, 117))
 })
 
 test_that("precision goes down one step at a time, only as far as needed", {
+  noPause()
   env <- new.env()
   dest <- withr::local_tempfile(fileext = ".gpkg")
   expect_message(
     arcgisLayer(fakeLayerUrl, dest, pageSize = 5,
                 fetch = heavyFetch(5, heavy = c("103" = 6), env = env)),
-    "OBJECTID 103.*6 decimals.*less than 0.079 m")
-  p <- unlist(lapply(geomCalls(env), `[[`, "geometryPrecision"))
-  expect_identical(p, c("8", "7", "6"))
-  expect_equal(lonlat(readBack(dest))[3, ], c(x = -114.773543, y = 62.123457),
+    "OBJECTID 103.*6 decimals.*up to 0.079 m")
+  expect_identical(unique(precisions(env)), c("8", "7", "6"))
+  expect_equal(lonlat(readBack(dest))[3, ], c(x = -114.87644, y = 62.123457),
                tolerance = 1e-10)
 })
 
 test_that("a record that fails at every precision stops the call, naming it", {
-  dir <- withr::local_tempdir()
-  dest <- file.path(dir, "layer.gpkg")
-  expect_error(arcgisLayer(fakeLayerUrl, dest, pageSize = 5,
-                           fetch = heavyFetch(5, heavy = c("104" = -1))),
-               "OBJECTID 104.*6 decimals.*too big")
-  expect_length(list.files(dir, all.files = TRUE, no.. = TRUE), 0L)
+  noPause()
+  expectNoLayer("OBJECTID 104.*too big", pageSize = 5,
+                fetch = heavyFetch(5, heavy = c("104" = -1)))
+})
+
+test_that("a rounded answer must be the record asked for, with a usable shape", {
+  noPause()
+  # `change` alters the answer for 102, which needs rounding.
+  ask <- function(pattern, change, type = NULL) {
+    alter <- function(feats, query) {
+      if (is.null(query$geometryPrecision)) feats else change(feats)
+    }
+    expectNoLayer(pattern, pageSize = 4,
+                  fetch = heavyFetch(4, heavy = c("102" = 8), alter = alter,
+                                     geometryType = type))
+  }
+  ask("OBJECTID 999 that were not asked for", function(f) list(feature(999, point)))
+  ask("OBJECTID 102.*no geometry", function(f) list(feature(102, "null")))
+  ask("without OBJECTID 102", function(f) list())
+  at <- function(xy) paste(rep(xy, 4), collapse = ",")
+  polygon <- sprintf('{"type":"Polygon","coordinates":[[%s]]}', at("[-115,62]"))
+  line <- sprintf('{"type":"LineString","coordinates":[%s]}', at("[-115,62]"))
+  real <- '{"type":"LineString","coordinates":[[-115,62],[-114,62]]}'
+  ask("OBJECTID 102.*collapsed", function(f) list(feature(102, polygon)), "esriGeometryPolygon")
+  ask("OBJECTID 102.*collapsed", function(f) list(feature(102, line)), "esriGeometryPolyline")
+  ask("OBJECTID 102.*lines.*points", function(f) list(feature(102, real)), "esriGeometryPoint")
 })
 
 test_that("every kind of server failure splits a page", {
   html <- "<!DOCTYPE html><html>Server error</html>"  # sent with HTTP 200
   http <- function() arcgisStatusError(504L, "https://x", "")
-  for (f in list(html, http)) {
+  for (f in list(html, http, '{"x":1}')) {
     dest <- withr::local_tempfile(fileext = ".gpkg")
     arcgisLayer(fakeLayerUrl, dest, pageSize = 8,
                 fetch = heavyFetch(8, maxOk = 2, failure = f))
@@ -777,40 +893,79 @@ test_that("every kind of server failure splits a page", {
   }
 })
 
-test_that("a refused request is not split or asked again", {
-  for (code in c(400L, 403L, 499L)) {
-    env <- new.env()
-    bad <- sprintf('{"error":{"code":%d,"message":"no"}}', code)
-    expect_error(arcgisLayer(fakeLayerUrl, tempfile(fileext = ".gpkg"), pageSize = 8,
-                             fetch = heavyFetch(8, maxOk = 2, failure = bad, env = env)),
-                 as.character(code))
-    expect_length(geomCalls(env), 1L)
-  }
-  # An error that is not from the server (a defect in `fetch`) is not hidden.
+test_that("one wrong body for a single record does not cost it its precision", {
+  noPause()
   env <- new.env()
-  expect_error(arcgisLayer(fakeLayerUrl, tempfile(fileext = ".gpkg"), pageSize = 8,
-                           fetch = heavyFetch(8, maxOk = 2, env = env,
-                                              failure = function() stop("a bug"))),
-               "a bug")
-  expect_length(geomCalls(env), 1L)
-})
-
-test_that("a page that can be split is tried once and briefly, a single record in full", {
-  seen <- list()
-  inner <- heavyFetch(4, heavy = c("102" = 8))
-  fetch <- function(url, query, timeout = 300, retries = 3) {
+  n <- 0L
+  inner <- heavyFetch(1, env = env)
+  fetch <- function(url, query) {
     if (identical(query$returnGeometry, "true")) {
-      seen[[length(seen) + 1L]] <<- c(n = as.integer(query$resultRecordCount),
-                                      timeout = timeout, retries = retries)
+      n <<- n + 1L
+      if (n == 1L) return("<html>busy</html>")
     }
     inner(url, query)
   }
   dest <- withr::local_tempfile(fileext = ".gpkg")
-  suppressMessages(arcgisLayer(fakeLayerUrl, dest, pageSize = 4, fetch = fetch))
-  s <- do.call(rbind, seen)
-  many <- s[, "n"] > 1
-  expect_true(all(s[many, "retries"] == 0) && all(s[many, "timeout"] < 300))
-  expect_true(all(s[!many, "retries"] == 3) && all(s[!many, "timeout"] == 300))
+  expect_no_message(arcgisLayer(fakeLayerUrl, dest, fetch = fetch))
+  expect_identical(n, 2L)
+  expect_null(precisions(env))
+  # Twice: the response is too large, and rounding follows.
+  env <- new.env()
+  expect_message(arcgisLayer(fakeLayerUrl, dest, pageSize = 1, fetch = heavyFetch(
+    1, heavy = c("101" = 8), failure = "<html>busy</html>", env = env)), "8 decimals")
+  expect_length(geomCalls(env), 3L)
+})
+
+test_that("a refused request is not split, rounded or asked again", {
+  for (code in c(400L, 403L, 429L, 499L)) {
+    env <- new.env()
+    bad <- sprintf('{"error":{"code":%d,"message":"no"}}', code)
+    expectNoLayer(as.character(code), pageSize = 8,
+                  fetch = heavyFetch(8, maxOk = 2, failure = bad, env = env))
+    expect_length(geomCalls(env), 1L)
+  }
+  # Also for a single record, at full precision or rounded.
+  noPause()
+  http429 <- function() arcgisStatusError(429L, "https://x", "")
+  env <- new.env()
+  expectNoLayer("HTTP 429", fetch = heavyFetch(1, heavy = c("101" = 8), failure = http429,
+                                               env = env))
+  expect_length(geomCalls(env), 1L)
+  env <- new.env()
+  expectNoLayer("HTTP 429", fetch = heavyFetch(
+    1, heavy = c("101" = 8), env = env,
+    alter = function(f, q) if (is.null(q$geometryPrecision)) f else http429()))
+  expect_identical(precisions(env), "8")
+  # An error that is not from the server (a defect in `fetch`) is not hidden.
+  env <- new.env()
+  expectNoLayer("a bug", pageSize = 8,
+                fetch = heavyFetch(8, maxOk = 2, env = env, failure = function() stop("a bug")))
+  expect_length(geomCalls(env), 1L)
+})
+
+test_that("a page that can be split gets one short attempt, a record ten minutes in all", {
+  # A server that never answers: every attempt lasts as long as it is allowed.
+  now <- 0
+  seen <- list()
+  local_mocked_bindings(arcgisNow = function() now,
+                        arcgisPause = function(seconds) now <<- now + seconds)
+  inner <- heavyFetch(4)
+  fetch <- function(url, query, timeout = 300, retries = 3) {
+    if (!identical(query$returnGeometry, "true")) return(inner(url, query))
+    seen[[length(seen) + 1L]] <<- list(
+      n = diff(askedIds(query)) + 1, timeout = timeout, retries = retries,
+      digits = query$geometryPrecision %||% "full")
+    now <<- now + timeout
+    arcgisServerFailure("Timeout was reached")
+  }
+  expectNoLayer("OBJECTID 101.*Timeout was reached", pageSize = 4, fetch = fetch)
+  n <- vapply(seen, `[[`, 0, "n")
+  timeout <- vapply(seen, `[[`, 0, "timeout")
+  expect_true(all(vapply(seen, `[[`, 0, "retries") == 0))
+  expect_identical(timeout[n > 1], 60)
+  expect_lte(sum(timeout[n == 1]), 600)
+  # Every precision had its turn within that time.
+  expect_identical(unique(vapply(seen[n == 1], `[[`, "", "digits")), c("full", "8", "7", "6"))
 })
 
 test_that("records without geometry are still left out and counted on split pages", {
