@@ -266,3 +266,9 @@
 * `observedRates()` stops on a retired ILC record that starts or ends in the period and
   whose type has a generator class: why GNWT retired it is not known to be a change on
   the land, so its end may be no departure.
+* `arcgisLayer()` reads layers that hold records without geometry (ecccHumanLines,
+  layer 181: 8 of 30,178). Such records are taken out of each page before terra reads it,
+  because terra dropped every real feature of a page that mixed them. They are left out
+  with a message giving their number and object IDs, and the count check is features read
+  plus records left out against the server's count. A layer where no record has geometry
+  stops.
