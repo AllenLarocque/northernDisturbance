@@ -147,6 +147,13 @@ featuresAtYear <- function(x, year) {
 #'   [checkFireInputs()]); `NULL` takes the sources of the features in `x`.
 #' @param allowProvisionalFire Passed to [checkFireInputs()]; set it only on
 #'   the project lead's approval.
+#' @param fire `NULL`, or the fire of this framework variant and fire year from
+#'   [prepareFire()]: its zones are used as they are, and only the other
+#'   features are buffered and dissolved. The zones cover the same ground; the
+#'   shape of a fire type is then made of tiles (see [prepareFire()]). The call
+#'   stops if the framework variant, fire year or window is not the one the
+#'   fire was prepared for, or if the fires that count here (IDs, types,
+#'   widths, priorities, exact shapes) are not those that were prepared.
 #' @return A polygon `SpatVector` in `ESRI:102002`, one row per type with
 #'   area left, ordered by precedence, with columns `type`, `priority` (the
 #'   rule's), `zoiUsedM` (the rule's sampled width, even where per-feature
@@ -158,7 +165,35 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
                            types = registry("disturbanceTypes"),
                            frameworks = registry("frameworks"), quadsegs = 30L,
                            year = NULL, fireYear = NA, sources = NULL,
-                           selectedSources = NULL, allowProvisionalFire = FALSE) {
+                           selectedSources = NULL, allowProvisionalFire = FALSE,
+                           fire = NULL) {
+  s <- countedFeatures(x, rules, overrides, framework, variant, seed, types, frameworks,
+                       quadsegs, year, fireYear, sources, selectedSources,
+                       allowProvisionalFire)
+  if (is.null(fire)) return(dissolveCounted(s))
+  checkPreparedFire(fire, s)
+  human <- dissolveCounted(s, !s$isFire)
+  if (!nrow(fire$zones)) return(human)
+  out <- fireRows(terra::unwrap(fire$tiles))
+  # Priority and width are this variant's own.
+  m <- match(out$type, s$rules$type)
+  out$priority <- as.double(s$rules$priority[m])
+  out$zoiUsedM <- as.double(s$rules$zoiUsedM[m])
+  out$area_m2 <- terra::expanse(out, unit = "m", transform = FALSE)
+  if (nrow(human)) out <- rbind(human, out)
+  out[order(is.na(out$priority), out$priority, out$type, method = "radix")]
+}
+
+# The features that count for a framework variant in a year: every check and
+# rule of buildInfluence() up to the geometry. Returns a list: x (the features
+# of the counted inventories), a (the attributes of the counting features, with
+# their effective type; 0 rows if none), and per row of a: set (its geometry
+# set), dist (its buffer distance) and isFire; rules (the sampled rules),
+# unionFire (TRUE if fire takes precedence apart from the rest), quadsegs, and
+# context (what the fire depends on: framework, variant, fire year, window).
+countedFeatures <- function(x, rules, overrides, framework, variant, seed, types, frameworks,
+                            quadsegs, year, fireYear, sources, selectedSources,
+                            allowProvisionalFire) {
   x <- upgradeFeatures(x)
   fail <- function(...) stop("buildInfluence: ", ..., call. = FALSE)
   if (!is.numeric(quadsegs) || length(quadsegs) != 1L || is.na(quadsegs) ||
@@ -324,7 +359,13 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
     a <- a[inWindow]
     baseType <- baseType[inWindow]
   }
-  if (!nrow(a)) return(emptyInfluence())
+  counted <- function(set = character(0), dist = numeric(0)) {
+    list(x = x, a = a, set = set, dist = dist, isFire = groupOf(a$type) %in% "fire",
+         rules = r, unionFire = identical(fw$mergeRule, "unionFire"), quadsegs = quadsegs,
+         context = list(framework = as.character(framework), variant = as.character(variant),
+                        fireYear = as.integer(fireEnd), windowYears = ft$windowYears))
+  }
+  if (!nrow(a)) return(counted())
   ri <- match(a$type, r$type)
 
   # Overrides for exactly this framework and variant, for features in x.
@@ -397,7 +438,21 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
          "NA or 0) for types: ", idList(unique(a$type[bad])), " (featureIDs ",
          idList(a$featureID[bad]), "); give widthM or a defaultWidthM")
   }
-  dist <- half + zoi
+  counted(gt, half + zoi)
+}
+
+# The zones of the counted features `s` (from countedFeatures()) where `keep`:
+# repaired, buffered, dissolved by type and made disjoint by precedence. The
+# value of buildInfluence().
+dissolveCounted <- function(s, keep = rep(TRUE, nrow(s$a))) {
+  fail <- function(...) stop("buildInfluence: ", ..., call. = FALSE)
+  x <- s$x
+  a <- s$a[keep]
+  gt <- s$set[keep]
+  dist <- s$dist[keep]
+  r <- s$rules
+  quadsegs <- s$quadsegs
+  fireTypes <- unique(s$a$type[s$isFire])
 
   zones <- list()
   for (set in geomSets) {
@@ -428,9 +483,7 @@ buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
   out <- list()
   # unionFire: natural types and the others take precedence separately.
   grp <- rep(1L, nrow(zones))
-  if (identical(fw$mergeRule, "unionFire")) {
-    grp <- 1L + (groupOf(zones$type) %in% "fire")
-  }
+  if (s$unionFire) grp <- 1L + (zones$type %in% fireTypes)
   cover <- vector("list", 2L)
   for (i in seq_len(nrow(zones))) {
     z <- zones[i]

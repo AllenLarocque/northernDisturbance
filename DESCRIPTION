@@ -14,6 +14,7 @@ Roxygen: list(markdown = TRUE)
 Imports:
     curl,
     data.table,
+    digest,
     jsonlite,
     reproducible (>= 3.2.1.9095),
     stats,
