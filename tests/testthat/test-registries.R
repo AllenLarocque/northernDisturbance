@@ -74,6 +74,7 @@ test_that("seeded rows hold the agreed values, with NA for empty fields", {
   expect_setequal(src$sourceKey, c("cldfRAA", "cldfFootprint", "cldfTotal",
                                    "ilcLines", "ilcAreas", "ecccNT1Range",
                                    "ecccNT1Regions", "ecccHumanLines", "ecccHumanPolys",
+                                   "ilcLinesAfterECCC", "ilcAreasAfterECCC",
                                    "ecccFire40", "ecccFireHistory",
                                    "gnwt2019Framework"))
   expect_true(all(is.na(src$licence)))

@@ -1,7 +1,6 @@
 # ECCC boreal framework (percent disturbed: human + uniform 500 m buffer, fire
 # in a 40-year window, union). Small in-memory fixtures in ESRI:102002; no
-# network. The eccc typeMaps rows are not shipped yet (they need a live read of
-# the GNWT layers), so tests supply their own.
+# network. Tests of the adapter supply their own eccc typeMaps rows.
 crs <- "ESRI:102002"
 rect <- function(x0, y0, x1, y1) {
   sprintf("POLYGON ((%s %s, %s %s, %s %s, %s %s, %s %s))", x0, y0, x1, y0,
@@ -222,7 +221,7 @@ test_that("shipped registries: ECCC rows and the thresholds metric column", {
   r <- resolveZoiRules("ecccBoreal", "plan")
   expect_identical(r$zoiM[r$type == "fire"], 0)
   expect_true(all(r$zoiM[!r$type %in% c("fire", "fireSnapshot")] == 500))
-  expect_true(nrow(registry("typeMaps")[sourceFamily == "eccc"]) == 0L)
+  expect_gt(nrow(registry("typeMaps")[sourceFamily == "eccc"]), 0L)
 })
 
 test_that("frameworks registry rejects a bad fireTreatment", {

@@ -233,6 +233,60 @@ adaptILC <- function(lines = NULL, areas = NULL, maps = registry("typeMaps"),
   list(features = features, overrides = overrides)
 }
 
+#' Adapt the ILC records that are newer than the ECCC mapping
+#'
+#' The ECCC human disturbance (inventory `ecccHuman2020`) shows one year. This
+#' adapter makes the inventory `ilcAfterECCC`, the Inventory of Landscape
+#' Change records to count on top of it: those that are `Current` and have a
+#' `YearOnLandscape` after ECCC's year. Both layers are adapted whole with
+#' [adaptILC()] first, so all its checks apply. The features then carry the
+#' sources `ilcLinesAfterECCC` and `ilcAreasAfterECCC`, also in their
+#' `featureID`, so results tell them from ECCC's and from the whole ILC's.
+#'
+#' The cut-off is the `coverageEnd` that the sources registry gives the
+#' `ecccHuman2020` sources; none, or two different ones, stops the call.
+#'
+#' `YearOnLandscape` is often the year of the imagery or of the database entry,
+#' so a kept record is newly **mapped**, not always newly built. Many lie on
+#' ground ECCC already has; zones are unions ([buildInfluence()]), so that
+#' ground counts once. Records with no start year are left out, since nothing
+#' shows that they are newer. A message counts what was kept and left out.
+#'
+#' @inheritParams adaptILC
+#' @return A list of `features` and `overrides` as for [adaptILC()]. The
+#'   overrides table has no rows: the ILC's own zones are for the Bathurst
+#'   framework, which does not count this inventory.
+#' @export
+adaptILCAfterECCC <- function(lines = NULL, areas = NULL, maps = registry("typeMaps"),
+                              sources = registry("sources"),
+                              types = registry("disturbanceTypes"),
+                              rules = resolveZoiRules("bathurstCLDF", "plan")) {
+  base <- supplementInventories[["ilcAfterECCC"]]
+  inBase <- sourceInventories(sources)$inventory == base
+  cutoff <- unique(sources$coverageEnd[inBase])
+  if (length(cutoff) != 1L || is.na(cutoff)) {
+    stop("adaptILCAfterECCC: the sources of inventory ", base, " need one coverageEnd in the ",
+         "sources registry (the year the mapping shows); they have: ",
+         if (length(cutoff)) idList(cutoff) else "no source", call. = FALSE)
+  }
+  x <- adaptILC(lines, areas, maps = maps, sources = sources, types = types, rules = rules)$features
+  a <- x$attr
+  retired <- !is.na(a$yearOff) # only Historic records have an end (see adaptILC())
+  undated <- !retired & is.na(a$yearOn)
+  older <- !retired & !undated & a$yearOn <= cutoff
+  keep <- !retired & !undated & !older
+  message("adaptILCAfterECCC: ILC records that start after ", cutoff, ": ", sum(keep),
+          " kept; left out: ", sum(older), " that start in ", cutoff, " or earlier, ",
+          sum(undated), " with no start year, ", sum(retired), " retired")
+  x <- queryFeatures(x, featureID = a$featureID[keep])
+  rename <- function(v) sub("^(ilcLines|ilcAreas)", "\\1AfterECCC", v)
+  for (col in c("featureID", "source")) {
+    data.table::set(x$attr, j = col, value = rename(x$attr[[col]]))
+  }
+  for (set in geomSets) if (nrow(x[[set]])) x[[set]]$featureID <- rename(x[[set]]$featureID)
+  list(features = x, overrides = emptyOverrides())
+}
+
 #' Adapt the ECCC boreal caribou disturbance layers
 #'
 #' Turns the GNWT copies of the ECCC human disturbance lines (source

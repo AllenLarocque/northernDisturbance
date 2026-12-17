@@ -1,6 +1,11 @@
 # The feature origins a framework can count (the `origin` of a feature).
 originLevels <- function() c("observed", "simulated", "scenario")
 
+# Inventories that hold only what another one lacks, named by inventory: they
+# count on top of that base inventory, never alone. The base's coverageEnd is
+# the year after which their records start (see adaptILCAfterECCC()).
+supplementInventories <- c(ilcAfterECCC = "ecccHuman2020")
+
 #' Inventory and coverage group of each source
 #'
 #' Applies the defaults of the sources registry: an empty `inventory` is the
@@ -10,8 +15,9 @@ originLevels <- function() c("observed", "simulated", "scenario")
 #' different groups may be combined (see [checkInventories()]).
 #'
 #' @param sources A sources registry (see [registry()]).
-#' @return A `data.frame` with `sourceKey`, `inventory` and `coverageGroup`.
-#' @keywords internal
+#' @return A `data.frame` with `sourceKey`, `inventory` and `coverageGroup`. Match
+#'   a feature's `source` to `sourceKey` to see which inventory it comes from.
+#' @export
 sourceInventories <- function(sources) {
   inv <- ifelse(is.na(sources$inventory), sources$sourceKey, sources$inventory)
   grp <- ifelse(is.na(sources$coverageGroup), inv, sources$coverageGroup)
@@ -48,11 +54,15 @@ coverageConflicts <- function(sourceKeys, sources) {
 #' (see the sources registry's `inventory` column). Other features are left
 #' out, with a message that counts them.
 #'
-#' Two things stop the call, never a silent exclusion or a double count:
+#' Three things stop the call, never a silent exclusion or a double count:
 #' * an observed feature whose `source` is empty or not in `sources`;
 #' * kept observed features from two inventories of one coverage group (the
 #'   alternatives over the same ground, such as the CLDF footprint and the ILC,
-#'   or the two ECCC fire layers). Inventories of different groups combine.
+#'   or the two ECCC fire layers). Inventories of different groups combine;
+#' * kept observed features of a supplement without its base. `ilcAfterECCC`
+#'   holds only what is newer than `ecccHuman2020`, so alone it would give a
+#'   small but plausible disturbance. The base is there when a kept feature or
+#'   `selectedSources` is of it.
 #' Which alternative is loaded is chosen upstream, by the `sources` a scenario
 #' or run selects; this function only refuses both. Several sources of one
 #' inventory (the ILC lines and areas) are accepted.
@@ -62,11 +72,13 @@ coverageConflicts <- function(sourceKeys, sources) {
 #'   [frameworkMethod()] against `frameworks`.
 #' @param frameworks A frameworks registry (see [registry()]).
 #' @param sources The effective sources registry.
+#' @param selectedSources The source keys the run selected, or `NULL`. A selected
+#'   base inventory with no feature in the area is not missing.
 #' @return `features` without the features the framework does not count.
 #' @export
 checkInventories <- function(features, framework, variant,
                              frameworks = registry("frameworks"),
-                             sources = registry("sources")) {
+                             sources = registry("sources"), selectedSources = NULL) {
   fail <- function(...) stop("checkInventories: ", ..., call. = FALSE)
   features <- upgradeFeatures(features)
   # Not validateRegistry(): that also checks fire coverage, which a framework
@@ -115,6 +127,14 @@ checkInventories <- function(features, framework, variant,
     fail("framework ", framework, " / ", variant, " counts alternatives over the same ",
          "ground: ", paste(clash, collapse = "; "),
          ". Choose one in the run's sources selection")
+  }
+  counted <- intersect(inventory[keep & observed], names(supplementInventories))
+  there <- c(inventory[keep & observed], si$inventory[si$sourceKey %in% selectedSources])
+  alone <- counted[!supplementInventories[counted] %in% there]
+  if (length(alone)) {
+    fail("inventory ", idList(alone), " only adds to inventory ",
+         idList(supplementInventories[alone]), ", which this run does not have; add its sources ",
+         "to the run's sources selection")
   }
   if (all(keep)) return(features)
   queryFeatures(features, featureID = a$featureID[keep])
