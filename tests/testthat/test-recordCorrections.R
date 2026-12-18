@@ -415,7 +415,8 @@ test_that("the returned corrections table round-trips and carries no internal ma
 
 test_that("an empty or blank recordNamespace is the source's own key", {
   v <- rcAreas(c("1002082", "B1"))
-  for (blank in c("", "  ")) {
+  # Blank in the Unicode sense: also vertical tab, form feed, no-break space.
+  for (blank in c("", "  ", " \t\r\n", "\v", "\f", "\u00a0", "\u2003 \v")) {
     src <- data.table::copy(registry("sources"))[sourceKey == "ilcAreas", recordNamespace := blank]
     expect_invisible(validateRegistry("sources", src))
     out <- suppressMessages(runAdapters(list(ilcAreas = v), sources = src))
@@ -439,4 +440,86 @@ test_that("namespace and record ID are matched as separate values", {
   out <- rcRun(list(ilcAreasAfterECCC = newer), two, sources = src)
   expect_identical(out$features$attr$type, c("mineClosed", "remediation"))
   expect_identical(out$corrections$nFeatures, c(0L, 1L))
+})
+
+test_that("characters inside a recordNamespace are kept as they are", {
+  src <- data.table::copy(registry("sources"))[sourceKey == "ilcAreas", recordNamespace := "A\vB"]
+  ns <- northernDisturbance:::recordNamespaces(c("ilcAreas", "ilcLines"), src)
+  expect_identical(ns, c("A\vB", "ilcLines"))
+})
+
+test_that("a public adapter call during a build checks and uses its own corrections", {
+  v <- rcAreas(c("1002082", "B1"))
+  seen <- list()
+  out <- withCallingHandlers(
+    runAdapters(list(ilcAreas = v)),
+    message = function(m) {
+      if (!length(seen) && grepl("records corrected", conditionMessage(m))) {
+        seen$zero <<- suppressMessages(adaptILC(areas = v, corrections = noCorrections()))
+        seen$unknown <<- tryCatch(
+          suppressMessages(adaptILC(areas = v, corrections = rcTable("nowhere", "1002082"))),
+          error = conditionMessage)
+      }
+      invokeRestart("muffleMessage")
+    })
+  expect_identical(out$features$attr$type, c("mineClosed", "remediation"))
+  # A table with no rows corrects nothing, whatever the build around it applies.
+  expect_identical(seen$zero$features$attr$type, c("remediation", "remediation"))
+  expect_true(all(is.na(seen$zero$features$attr$corrected)))
+  expect_match(seen$unknown, "unknown sourceKey.*nowhere / 1002082 / type")
+})
+
+test_that("a build inside a build does not disturb the outer one", {
+  areas <- rcAreas(c("A1", "B1"))
+  road <- terra::vect("LINESTRING (0 0, 1000 0)", crs = "ESRI:102002")
+  terra::values(road) <- data.frame(OBJECTID = 7L, Class = "Road", HDYR = "2020", Year_added = 2015L)
+  layers <- list(ilcAreas = areas, ecccHumanLines = road)
+  tab <- rbind(rcTable("ilcAreas", "A1"), rcTable("ecccHumanLines", "7", value = "winterRoad"))
+  seen <- list()
+  out <- withCallingHandlers(
+    runAdapters(layers, corrections = tab),
+    message = function(m) {
+      # After the first adapter (ILC) and before the second (ECCC).
+      if (!length(seen) && grepl("adaptILC: .*records corrected", conditionMessage(m))) {
+        seen$ok <<- rcRun(list(ilcAreas = areas))
+        seen$failed <<- tryCatch(rcRun(list(ilcAreas = areas), rcTable(value = "goldMine")),
+                                 error = conditionMessage)
+        # The outer build checked its own copy: a later change of the caller's
+        # table, by reference, does not reach it.
+        data.table::set(tab, j = "sourceKey", value = "nowhere")
+      }
+      invokeRestart("muffleMessage")
+    })
+  expect_identical(seen$ok$features$attr$type, c("remediation", "remediation"))
+  expect_match(seen$failed, "not a disturbanceTypes type")
+  expect_identical(tab$sourceKey, c("nowhere", "nowhere"))
+  a <- out$features$attr
+  expect_identical(a$type[match(c("A1", "7"), a$sourceID)], c("mineClosed", "winterRoad"))
+  expect_identical(out$corrections$sourceKey, c("ilcAreas", "ecccHumanLines"))
+  expect_identical(out$corrections$usage, c("applied", "applied"))
+})
+
+test_that("the returned corrections table carries none of the input's attributes", {
+  v <- rcAreas(c("A1", "B1"))
+  tab <- rcTable()
+  data.table::setattr(tab, "resolvedCorrections", TRUE)
+  data.table::setattr(tab, "note", "mine")
+  data.table::setattr(tab$sourceID, "note", "mine")
+  out <- suppressMessages(runAdapters(list(ilcAreas = v), corrections = tab))
+  expect_identical(out$corrections$usage, "applied")
+  expect_setequal(names(attributes(out$corrections)),
+                  c("names", "row.names", "class", ".internal.selfref"))
+  expect_true(all(vapply(out$corrections, function(x) is.null(attributes(x)), logical(1))))
+  # The caller's table is left as it was.
+  expect_identical(attr(tab, "note"), "mine")
+})
+
+test_that("every adapter of the sources registry has an implementation that takes its arguments", {
+  impl <- northernDisturbance:::adapterImplementations()
+  used <- unique(sourceAdapters(registry("sources")[!is.na(adapter)]$sourceKey)$fun)
+  expect_setequal(names(impl), used)
+  for (fn in used) {
+    pub <- names(formals(getExportedValue("northernDisturbance", fn)))
+    expect_true(all(sub("^corrections$", "rc", pub) %in% names(formals(impl[[fn]]))), info = fn)
+  }
 })

@@ -19,7 +19,8 @@
 #' **Which features.** A row applies to every feature whose `sourceID` is the
 #' row's and whose source is in the row's **record namespace**. A source's
 #' namespace is its `recordNamespace` in the sources registry, or its own key
-#' if that is empty or blank. A namespace is only a name, shared by the sources that hold
+#' if that is empty or only white space (of any kind, Unicode spaces
+#' included; a namespace with other characters is kept as it is). A namespace is only a name, shared by the sources that hold
 #' the same records with the same ID field (`ilcAreasAfterECCC` is in namespace
 #' `ilcAreas`); no source of that key need be in the build. These are the versions of one record: the features of that
 #' ID in the sources of one namespace, each with its own `featureID`. Within one
@@ -44,7 +45,9 @@
 #' given by the caller must name sources of the build's sources registry (an
 #' unknown `sourceKey` stops), and all its values are checked. The table is
 #' checked at the start of every adapter call and build, also when every layer
-#' is empty; `types = NULL` checks against the shipped disturbanceTypes. Messages name
+#' is empty. Every call checks and uses the table it is given: [runAdapters()]
+#' checks its own once and hands that copy to its adapters, and no call sees
+#' the table of another; `types = NULL` checks against the shipped disturbanceTypes. Messages name
 #' the rows (`sourceKey / sourceID / field`).
 #'
 #' @name recordCorrections
@@ -89,24 +92,19 @@ correctionFields <- function() {
   names(correctionHandlers)
 }
 
+# Empty, or only white space in the Unicode sense: the POSIX space class, the
+# separators (\p{Z}, with the no-break and other Unicode spaces), vertical tab,
+# form feed and next line.
+blankPattern <- "^[[:space:]\\p{Z}\\x{0B}\\x{0C}\\x{85}]*$"
+
 # The record namespace of each source key: its recordNamespace, or itself
-# where that is NA, empty or blank.
+# where that is NA, empty or blank (blankPattern). Any other value is kept as
+# it is, with the white space inside or around it.
 recordNamespaces <- function(keys, sources) {
   ns <- sources$recordNamespace[match(keys, sources$sourceKey)]
-  own <- is.na(ns) | !nzchar(trimws(ns))
+  own <- is.na(ns) | grepl(blankPattern, ns, perl = TRUE)
   ns[own] <- keys[own]
   ns
-}
-
-# The corrections table that runAdapters() resolved for the adapters it calls,
-# NULL outside such a call. Private: a caller cannot set it by passing data.
-buildState <- new.env(parent = emptyenv())
-
-# The resolved corrections for an adapter: those of the runAdapters() build it
-# runs in, or else `corrections` resolved here (every public call checks the
-# table it is given).
-adapterCorrections <- function(corrections, sources, types, caller) {
-  buildState$corrections %||% resolveCorrections(corrections, sources, types, caller)
 }
 
 # The corrections table, checked, with each row's `namespace`, `key` and
@@ -114,7 +112,8 @@ adapterCorrections <- function(corrections, sources, types, caller) {
 # sources; a shipped row is in the build when a source of the build's catalog
 # is in its namespace, and only those rows have their values checked. Rows given
 # by the caller must name sources of the catalog and are all checked. types
-# NULL: the shipped disturbanceTypes registry.
+# NULL: the shipped disturbanceTypes registry. The result is a copy: a later
+# change of the caller's table does not reach it.
 resolveCorrections <- function(corrections, sources, types, caller) {
   fail <- function(...) stop(caller, ": recordCorrections: ", ..., call. = FALSE)
   types <- types %||% registry("disturbanceTypes")
@@ -122,7 +121,10 @@ resolveCorrections <- function(corrections, sources, types, caller) {
   if (shipped) corrections <- registry("recordCorrections")
   stopifnot(is.data.frame(corrections))
   validateRegistry("recordCorrections", corrections)
-  rc <- data.table::copy(data.table::as.data.table(corrections))
+  # A new table of plain columns: no attribute of the input is carried over.
+  rc <- data.table::as.data.table(lapply(
+    stats::setNames(nm = names(registryColumns("recordCorrections"))),
+    function(j) as.vector(corrections[[j]])))
   key <- keyString(rc, registryKeys()$recordCorrections)
   defs <- if (shipped) registry("sources") else sources
   bad <- !rc$sourceKey %in% defs$sourceKey

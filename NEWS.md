@@ -330,13 +330,15 @@
   (ILC label and code agreement, line widths, zone rules and priorities, which zone the source
   supplies), so the adapters return corrected features whether called directly or through
   `runAdapters()`. The adapters take `corrections` (`NULL`: the shipped registry) and `types`.
-  `runAdapters()` passes `corrections` on and returns the table with `nFeatures` and `usage`
-  per row (`applied`, `noFeatureRetained`, `sourceNotInBuild`), with one message for the
-  unused rows. The table is checked at the start of every adapter call and build, also when
-  every layer is empty.
+  `runAdapters()` checks `corrections` once for the build, hands that checked copy to every
+  adapter and returns a new table with `nFeatures` and `usage` per row (`applied`,
+  `noFeatureRetained`, `sourceNotInBuild`), with one message for the unused rows. The table is
+  checked at the start of every adapter call and build, also when every layer is empty. An
+  adapter called on its own checks and uses the `corrections` it is given, also while a build
+  runs; the package keeps no state between calls.
 * A row applies to every feature of its record: its `sourceID` in the sources of one
-  **record namespace**, a new column `recordNamespace` of the sources registry (empty or blank:
-  the source's own key; only a name, so no source of that key need be in the catalog).
+  **record namespace**, a new column `recordNamespace` of the sources registry (empty, or
+  only white space of any kind, Unicode spaces included: the source's own key; only a name, so no source of that key need be in the catalog).
   `ilcLinesAfterECCC` and `ilcAreasAfterECCC` hold the records of `ilcLines` and
   `ilcAreas`, with the same UID. Within one layer an adapter gives an ID one
   feature.

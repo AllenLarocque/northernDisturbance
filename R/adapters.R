@@ -61,8 +61,15 @@ adaptCLDFFootprint <- function(v, maps = registry("typeMaps"),
                                sources = registry("sources"),
                                types = registry("disturbanceTypes"),
                                corrections = NULL) {
+  rc <- resolveCorrections(corrections, sources, types, "adaptCLDFFootprint")
+  cldfFootprintAdapt(v, maps, rules, sources, types, rc)
+}
+
+# adaptCLDFFootprint() with the corrections already resolved (`rc`, see
+# resolveCorrections()). The exported adapter resolves its own argument;
+# runAdapters() resolves once for the build (see adapterImplementations()).
+cldfFootprintAdapt <- function(v, maps, rules, sources, types, rc) {
   key <- "cldfFootprint"
-  corrections <- adapterCorrections(corrections, sources, types, "adaptCLDFFootprint")
   v <- checkLayer(v, "polygons", c("OBJECTID", "T1_FCODE", "T1_SEASON", "T1_ZOI"),
                   "adaptCLDFFootprint")
   d <- terra::values(v)
@@ -86,7 +93,7 @@ adaptCLDFFootprint <- function(v, maps = registry("typeMaps"),
     origin = "observed", source = key, sourceID = as.character(d$OBJECTID),
     jurisdiction = "NT"
   )
-  cr <- correctRecords(attr, corrections, sources, types, "adaptCLDFFootprint")
+  cr <- correctRecords(attr, rc, sources, types, "adaptCLDFFootprint")
   attr <- cr$attr
   type <- attr$type
   own <- !typeChanged(cr) # the record's T1_ZOI is for its own code's type
@@ -192,18 +199,19 @@ adaptILC <- function(lines = NULL, areas = NULL, maps = registry("typeMaps"),
                      types = registry("disturbanceTypes"),
                      rules = resolveZoiRules("bathurstCLDF", "plan"),
                      corrections = NULL) {
-  ilcAdapt(lines, areas, maps, sources, types, rules, corrections,
-           keys = c(lines = "ilcLines", areas = "ilcAreas"))
+  rc <- resolveCorrections(corrections, sources, types, "adaptILC")
+  ilcAdapt(lines, areas, maps, sources, types, rules, rc)
 }
 
-# adaptILC() for the sources `keys` (lines, areas): their keys become the
-# features' source and featureID prefix, and corrections resolve in their
-# record namespaces.
-ilcAdapt <- function(lines, areas, maps, sources, types, rules, corrections, keys) {
+# adaptILC() with the corrections already resolved (`rc`, see
+# resolveCorrections()), for the sources `keys` (lines, areas): their keys
+# become the features' source and featureID prefix, and corrections apply in
+# their record namespaces.
+ilcAdapt <- function(lines = NULL, areas = NULL, maps, sources, types, rules, rc,
+                     keys = c(lines = "ilcLines", areas = "ilcAreas")) {
   if (is.null(lines) && is.null(areas)) {
     stop("adaptILC: give at least one of lines and areas", call. = FALSE)
   }
-  corrections <- adapterCorrections(corrections, sources, types, "adaptILC")
   if (!is.null(lines)) {
     lines <- checkLayer(lines, "lines", c("UID", "DisturbanceType", "FCODE", "ZOI",
                                           "Priority", "LinearWidth_m", "YearOnLandscape",
@@ -229,7 +237,7 @@ ilcAdapt <- function(lines, areas, maps, sources, types, rules, corrections, key
     defer <- differ & defersToCode(d$DisturbanceType, codeType, maps, types)
     type[defer] <- codeType[defer]
     id <- paste0(keys[["lines"]], ":", d$UID)
-    cr <- correctRecords(ilcAttr(d, id, type, keys[["lines"]], inventory), corrections, sources,
+    cr <- correctRecords(ilcAttr(d, id, type, keys[["lines"]], inventory), rc, sources,
                          types, "adaptILC")
     attr <- cr$attr
     # A corrected type settles a disagreement of label and code.
@@ -260,7 +268,7 @@ ilcAdapt <- function(lines, areas, maps, sources, types, rules, corrections, key
     checkIDs(d$UID, "UID", "adaptILC (areas)")
     type <- mapSourceTypes(d$DisturbanceType, "ilc", maps)
     id <- paste0(keys[["areas"]], ":", d$UID)
-    attr <- correctRecords(ilcAttr(d, id, type, keys[["areas"]], inventory), corrections, sources,
+    attr <- correctRecords(ilcAttr(d, id, type, keys[["areas"]], inventory), rc, sources,
                            types, "adaptILC")$attr
     data.table::set(attr, j = "areaHa", value = as.double(d$FootprintArea_Ha))
     features <- addAdapted(attr, areas, id, features)
@@ -306,6 +314,12 @@ adaptILCAfterECCC <- function(lines = NULL, areas = NULL, maps = registry("typeM
                               types = registry("disturbanceTypes"),
                               rules = resolveZoiRules("bathurstCLDF", "plan"),
                               corrections = NULL) {
+  rc <- resolveCorrections(corrections, sources, types, "adaptILCAfterECCC")
+  ilcAfterECCCAdapt(lines, areas, maps, sources, types, rules, rc)
+}
+
+# adaptILCAfterECCC() with the corrections already resolved (`rc`).
+ilcAfterECCCAdapt <- function(lines = NULL, areas = NULL, maps, sources, types, rules, rc) {
   base <- supplementInventories[["ilcAfterECCC"]]
   inBase <- sourceInventories(sources)$inventory == base
   cutoff <- unique(sources$coverageEnd[inBase])
@@ -317,8 +331,8 @@ adaptILCAfterECCC <- function(lines = NULL, areas = NULL, maps = registry("typeM
   # Its messages say how the whole ILC counts retired and undated records; here
   # they are left out, as the message below says.
   # Adapted as the whole ILC, under this inventory's own source keys (corrections
-  # resolve in their record namespaces).
-  x <- suppressMessages(ilcAdapt(lines, areas, maps, sources, types, rules, corrections,
+  # apply in their record namespaces).
+  x <- suppressMessages(ilcAdapt(lines, areas, maps, sources, types, rules, rc,
                                  keys = c(lines = "ilcLinesAfterECCC",
                                           areas = "ilcAreasAfterECCC")))$features
   a <- x$attr
@@ -389,11 +403,17 @@ adaptECCC <- function(lines = NULL, polys = NULL, fire = NULL,
                       fireYearField = NULL, maps = registry("typeMaps"),
                       sources = registry("sources"), idField = "OBJECTID",
                       types = registry("disturbanceTypes"), corrections = NULL) {
+  rc <- resolveCorrections(corrections, sources, types, "adaptECCC")
+  ecccAdapt(lines, polys, fire, fireYearField, maps, sources, idField, types, rc)
+}
+
+# adaptECCC() with the corrections already resolved (`rc`).
+ecccAdapt <- function(lines = NULL, polys = NULL, fire = NULL, fireYearField = NULL, maps,
+                      sources, idField = "OBJECTID", types, rc) {
   caller <- "adaptECCC"
   if (is.null(lines) && is.null(polys) && is.null(fire)) {
     stop(caller, ": give at least one of lines, polys and fire", call. = FALSE)
   }
-  corrections <- adapterCorrections(corrections, sources, types, caller)
   features <- newFeatures()
   human <- function(v, geom, key) {
     v <- checkLayer(v, geom, c(idField, "Class", "HDYR"), caller)
@@ -419,7 +439,7 @@ adaptECCC <- function(lines = NULL, polys = NULL, fire = NULL,
       status = "active", yearOn = yr$year, yearBasis = basis, origin = "observed",
       source = key, sourceID = as.character(d[[idField]]), jurisdiction = "NT")
     if (geom == "lines") data.table::set(attr, j = "widthM", value = 0)
-    attr <- correctRecords(attr, corrections, sources, types, caller)$attr
+    attr <- correctRecords(attr, rc, sources, types, caller)$attr
     list(attr = attr, v = v, id = id)
   }
   for (spec in list(list(lines, "lines", "ecccHumanLines"),
@@ -445,7 +465,7 @@ adaptECCC <- function(lines = NULL, polys = NULL, fire = NULL,
     if (nrow(d)) {
       start <- sourceCoverage(key, sources, "coverageStart", caller)
       features <- adaptSnapshot(d, v, key, start, vintage, idField, caller, features,
-                                function(a) correctRecords(a, corrections, sources, types,
+                                function(a) correctRecords(a, rc, sources, types,
                                                            caller)$attr)
     }
   }
@@ -516,9 +536,15 @@ adaptSnapshot <- function(d, v, key, start, vintage, idField, caller, features,
 adaptECCCFireHistory <- function(fire, sources = registry("sources"),
                                  yearField = "YEAR", idField = "OBJECTID",
                                  types = registry("disturbanceTypes"), corrections = NULL) {
+  rc <- resolveCorrections(corrections, sources, types, "adaptECCCFireHistory")
+  ecccFireHistoryAdapt(fire, sources, yearField, idField, types, rc)
+}
+
+# adaptECCCFireHistory() with the corrections already resolved (`rc`).
+ecccFireHistoryAdapt <- function(fire, sources, yearField = "YEAR", idField = "OBJECTID",
+                                 types, rc) {
   caller <- "adaptECCCFireHistory"
   key <- "ecccFireHistory"
-  corrections <- adapterCorrections(corrections, sources, types, caller)
   v <- checkLayer(fire, "polygons", c(idField, yearField), caller)
   d <- terra::values(v)
   if (!nrow(d)) return(list(features = newFeatures(), overrides = emptyOverrides()))
@@ -534,7 +560,7 @@ adaptECCCFireHistory <- function(fire, sources = registry("sources"),
     featureID = id, type = "fire", sourceType = as.character(d[[yearField]]),
     status = "active", yearOn = yr, yearBasis = "onset", origin = "observed",
     source = key, sourceID = as.character(d[[idField]]), jurisdiction = "NT")
-  attr <- correctRecords(attr, corrections, sources, types, caller)$attr
+  attr <- correctRecords(attr, rc, sources, types, caller)$attr
   list(features = addAdapted(attr, v, id, newFeatures()), overrides = emptyOverrides())
 }
 
@@ -574,15 +600,17 @@ sourceAdapters <- function(sourceKeys, sources = registry("sources")) {
 #' Groups the layers by adapter function (see [sourceAdapters()]), calls
 #' each function once with its layers as the named arguments, and combines
 #' the results. Each adapter applies the corrections of single source records
-#' (see [recordCorrections]); this function passes them on and reports their
-#' use.
+#' (see [recordCorrections]); this function checks them once for the build,
+#' hands that checked copy to every adapter and reports their use. A call of
+#' an adapter outside the build, also while the build runs, checks and uses
+#' its own `corrections`.
 #'
 #' @param layers A named list of `SpatVector`s, named by source key.
 #' @param sources A sources registry.
 #' @param ... Further named arguments for the adapters (such as `maps` or
 #'   `rules`). Each adapter gets those among its own arguments; a name no
 #'   adapter takes is an error.
-#' @param corrections Corrections of single records, passed to every adapter:
+#' @param corrections Corrections of single records, for every adapter:
 #'   `NULL` for the shipped registry, or a recordCorrections table (one with no
 #'   rows applies none). Give it by name.
 #' @return A list of `features` (one `disturbanceFeatures` object) and
@@ -603,11 +631,9 @@ runAdapters <- function(layers, sources = registry("sources"), ...,
     stop("runAdapters: layers must be a list named by sourceKey", call. = FALSE)
   }
   a <- sourceAdapters(names(layers), sources)
-  # Checked once for the build, also when every layer is empty, and handed to
-  # the adapters privately (see adapterCorrections()).
+  # Checked once for the build, also when every layer is empty. The adapters'
+  # implementations take this copy as an argument (see adapterImplementations()).
   rc <- resolveCorrections(corrections, sources, dots$types, "runAdapters")
-  buildState$corrections <- rc
-  on.exit(buildState$corrections <- NULL, add = TRUE)
   features <- newFeatures()
   overrides <- emptyOverrides()
   funs <- lapply(stats::setNames(nm = unique(a$fun)), getExportedValue,
@@ -616,12 +642,24 @@ runAdapters <- function(layers, sources = registry("sources"), ...,
   if (length(unused)) {
     stop("runAdapters: no adapter takes the arguments: ", idList(unused), call. = FALSE)
   }
+  impl <- adapterImplementations()
+  noImpl <- setdiff(names(funs), names(impl))
+  if (length(noImpl)) {
+    stop("runAdapters: no implementation for the adapters: ", idList(noImpl),
+         " (see adapterImplementations())", call. = FALSE)
+  }
   for (fn in names(funs)) {
     f <- funs[[fn]]
     rows <- a[a$fun == fn, , drop = FALSE]
     args <- stats::setNames(layers[rows$sourceKey], rows$arg)
     extra <- dots[names(dots) %in% names(formals(f))]
-    out <- do.call(f, c(args, list(sources = sources, corrections = corrections), extra))
+    # The exported adapter's defaults (registries, rules) for what is not given.
+    given <- c(rows$arg, "sources", "corrections", names(extra))
+    fm <- formals(f)
+    open <- setdiff(names(fm), given)
+    open <- open[!vapply(open, function(n) identical(fm[[n]], quote(expr = )), logical(1))]
+    defaults <- lapply(fm[open], eval, envir = environment(f))
+    out <- do.call(impl[[fn]], c(args, list(sources = sources, rc = rc), defaults, extra))
     features <- mergeFeatures(features, out$features)
     overrides <- rbind(overrides, out$overrides)
   }
@@ -629,6 +667,19 @@ runAdapters <- function(layers, sources = registry("sources"), ...,
   list(features = features, overrides = overrides,
        corrections = correctionUsage(features, rc, sources, names(layers),
                                      "runAdapters"))
+}
+
+# The implementation of each exported adapter: the same arguments, with `rc`
+# (corrections resolved by resolveCorrections()) in place of `corrections`.
+# The exported adapter resolves its own `corrections` and calls it;
+# runAdapters() calls it with the table it resolved for the build. A new
+# adapter needs its row here.
+adapterImplementations <- function() {
+  list(adaptCLDFFootprint = cldfFootprintAdapt,
+       adaptILC = ilcAdapt,
+       adaptILCAfterECCC = ilcAfterECCCAdapt,
+       adaptECCC = ecccAdapt,
+       adaptECCCFireHistory = ecccFireHistoryAdapt)
 }
 
 # "<function>:<argument>", both syntactic R names.
