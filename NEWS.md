@@ -442,7 +442,10 @@
   * `accessBandTable()` gives one row per band (rows of equal weight stay separate). A
     band's available area is the planar area of the union of its polygons of the highest
     base rank in the layer, so overlaps count once and a band without top-rank ground is
-    never drawn. Probabilities are computed on rescaled scores.
+    never drawn. Probabilities are normalised in log space over the bands with a weight
+    and available area above 0, so an extreme weight on a band that cannot be drawn never
+    erases one that can. Invalid (self-intersecting) polygons are repaired with
+    `terra::makeValid()` before the union, for areas only.
   * `accessBandDraw()` draws one band per generator step with probability
     proportional to weight times available area (the `step`-th uniform of the stream
     `seed`, usually `streamSeed(runSeed, "accessBand")`) and promotes only that band's

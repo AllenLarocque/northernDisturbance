@@ -161,8 +161,11 @@ accessPolygonWeights <- function(potential, roads, weights,
 #' planar in the layer's CRS, as the generator measures them), so the draw
 #' only redistributes siting within the ground the generator would have used:
 #' a band holding none of the top rank is never drawn. The probability of a
-#' band is its weight times its available area, over the sum of these
-#' (computed on rescaled values, so very large weights stay finite).
+#' band is its weight times its available area, over the sum of these over the
+#' bands with both above 0 (normalised jointly in log space, so extreme weights
+#' or areas stay finite and never erase a drawable band). Invalid polygons, such
+#' as self-intersecting rings, are repaired with [terra::makeValid()] before the
+#' union; the repair is used for areas only.
 #'
 #' The base rank is `PotentialBase` when the layer has it (a layer returned by
 #' [accessBandDraw()]), else `Potential`.
@@ -318,6 +321,19 @@ polygonBands <- function(potential, roads, w) {
   out[]
 }
 
+# Invalid polygons (such as self-intersecting rings) repaired with
+# terra::makeValid(), so the union does not fail. Only for area: the returned
+# layer keeps its own geometry.
+repairPolygons <- function(potential) {
+  if (all(terra::is.valid(potential))) return(potential)
+  fixed <- terra::makeValid(potential)
+  if (nrow(fixed) != nrow(potential)) {
+    stop("access bands: terra::makeValid() changed the number of polygons (",
+         nrow(potential), " to ", nrow(fixed), ")", call. = FALSE)
+  }
+  fixed
+}
+
 # Union of some polygons of a layer as one geometry (NULL when none).
 unionOf <- function(potential, idx) {
   if (!length(idx)) return(NULL)
@@ -331,6 +347,7 @@ unionOf <- function(potential, idx) {
 # (rankWeights.R uses transform = FALSE).
 bandTable <- function(potential, pb, w, base) {
   top <- base == max(base)
+  potential <- repairPolygons(potential)
   geoms <- list()
   key <- character(0)
   for (k in w$band) {
@@ -354,10 +371,16 @@ bandTable <- function(potential, pb, w, base) {
                                 maxKm = w$maxKm, weight = w$weight,
                                 nPolygons = tabulate(pb$band, nbins = nrow(w)),
                                 areaM2 = areaOf("area"), availableAreaM2 = areaOf("avail"))
-  # Rescale before multiplying, so large weights and areas stay finite.
-  mw <- max(tab$weight)
-  ma <- max(tab$availableAreaM2)
-  score <- if (mw > 0 && ma > 0) (tab$weight / mw) * (tab$availableAreaM2 / ma) else 0 * tab$weight
-  tab[, probability := if (sum(score) > 0) score / sum(score) else 0]
+  # Only rows with a weight and available area above 0 can be drawn. Their
+  # scores are normalised jointly in log space, so no row's extreme weight or
+  # area (drawable or not) can overflow or erase another.
+  ok <- tab$weight > 0 & tab$availableAreaM2 > 0
+  p <- numeric(nrow(tab))
+  if (any(ok)) {
+    ls <- log(tab$weight[ok]) + log(tab$availableAreaM2[ok])
+    e <- exp(ls - max(ls))
+    p[ok] <- e / sum(e)
+  }
+  tab[, probability := p]
   tab[]
 }

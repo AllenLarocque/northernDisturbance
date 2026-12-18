@@ -281,3 +281,33 @@ test_that("validateAccessWeights accepts a good table and rejects bad ones", {
   expect_error(validateAccessWeights(w), "highway")
   expect_error(validateAccessWeights(weightsAB()[0]), "no rows")
 })
+
+test_that("an inactive row's extreme weight never erases a drawable row", {
+  # A (rank 4) in the near row of weight 1e-100; B (rank 1) in the far row of
+  # weight 1e308, which has no top-rank ground. The near row is drawn every time.
+  pot <- potentialAB(c(0, 50000), c(4, 1))
+  roads <- roadsAB(500, "allSeasonRoad")
+  w <- weightsAB()
+  w$weight <- c(1e-100, 1e308)
+  tab <- accessBandTable(pot, roads, w)
+  expect_equal(tab$availableAreaM2, c(1e6, 0))
+  expect_identical(tab$probability, c(1, 0))
+  out <- accessBandDraw(pot, roads, w, seed = 1L)
+  expect_identical(out$Potential, c(5, 1))
+})
+
+test_that("invalid (self-intersecting) polygons are repaired before the union", {
+  # A bow-tie (two 0.25 km2 triangles) and a 1 km2 square, both top rank, in one band.
+  bowtie <- rbind(c(0, 0), c(1000, 1000), c(1000, 0), c(0, 1000), c(0, 0))
+  pot <- terra::vect(list(bowtie, squareAB(2000, 0)), type = "polygons", crs = crsAB)
+  pot$Potential <- c(4, 4)
+  expect_false(all(terra::is.valid(pot)))
+  roads <- roadsAB(1500, "allSeasonRoad")
+  tab <- accessBandTable(pot, roads, weightsAB())
+  expect_equal(tab$availableAreaM2[1], 1.5e6)
+  expect_equal(tab$probability, c(1, 0))
+  out <- accessBandDraw(pot, roads, weightsAB(), seed = 1L)
+  # The returned layer keeps its own geometry; only Potential changes.
+  expect_identical(terra::geom(out), terra::geom(pot))
+  expect_identical(out$Potential, c(5, 5))
+})
