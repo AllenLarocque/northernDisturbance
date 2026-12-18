@@ -429,19 +429,27 @@
 * Access-weighted potential seam (off unless a caller passes a weights table):
   * `validateAccessWeights()` checks a table with columns exactly `roadTypes`, `minKm`,
     `maxKm`, `weight`, `source`, `evidence`: `|`-separated road types of the
-    disturbanceTypes registry, each type in one set only; per set, bands from 0 km with
-    no gaps or overlaps (`minKm` included, `maxKm` excluded, the last may be `Inf`);
-    weights finite and at least 0; evidence never empty.
-  * `accessPolygonWeights()` gives each potential polygon the weight of the band its
-    distance to the nearest road of each set falls in (0 where a road touches it,
-    infinite where the set has no road), the largest over the sets. Roads of other
-    types, such as winter roads under an all-season-only table, are ignored.
-  * `accessBandTable()` groups polygons by weight into bands; a band's available area
-    counts only the highest base rank present anywhere in the layer, so access never
-    sends siting to lower-ranked ground ahead of top-ranked ground elsewhere.
+    disturbanceTypes registry (no empty, leading or trailing `|`), each type in one set
+    only; per set, bands from 0 km with no gaps or overlaps (`minKm` included, `maxKm`
+    excluded), the last ending at `Inf`; weights finite and at least 0; evidence never
+    empty.
+  * `accessPolygonBands()` gives each potential polygon a band, one row of the table:
+    per set, the row its distance to the nearest road of the set falls in (0 where a road
+    touches it, infinite where the set has no road); across sets, the row of largest
+    weight, ties to the nearer road, then the first row. `accessPolygonWeights()` gives
+    that row's weight. Roads of other types, such as winter roads under an
+    all-season-only table, are ignored.
+  * `accessBandTable()` gives one row per band (rows of equal weight stay separate). A
+    band's available area is the planar area of the union of its polygons of the highest
+    base rank in the layer, so overlaps count once and a band without top-rank ground is
+    never drawn. Probabilities are computed on rescaled scores.
   * `accessBandDraw()` draws one band per generator step with probability
     proportional to weight times available area (the `step`-th uniform of the stream
-    `seed`, usually `streamSeed(runSeed, "accessBand")`) and ranks it top:
-    `Potential = PotentialBase + offset` in the band, order within the band kept,
-    `PotentialBase` added and reused by later calls. With no drawable band it keeps the
-    base ranking and says so. Induced development is not modelled.
+    `seed`, usually `streamSeed(runSeed, "accessBand")`) and promotes only that band's
+    polygons of the global top base rank (`Potential = PotentialBase + 1`); every other
+    polygon keeps its base rank, so fallback goes to free top-rank ground elsewhere
+    before lower ranks. `PotentialBase` is added and reused by later calls. With no
+    drawable band it keeps the base ranking and says so; it stops when the top rank is
+    too large for `+ 1` to clear it. Not for origins the generator sites by
+    probability (their weights are keyed by `Potential` value). Induced development is
+    not modelled.

@@ -1,6 +1,7 @@
 # Written by hand (roxygen is not run in CI); keep in step with @export tags.
 export(accessBandDraw)
 export(accessBandTable)
+export(accessPolygonBands)
 export(accessPolygonWeights)
 export(accountedArea)
 export(adaptCLDFFootprint)

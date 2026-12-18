@@ -6,8 +6,9 @@
 # The generator reads `Potential` as a rank: every site of a step goes to the
 # top-ranked polygons that can take it. Multiplying `Potential` by a weight
 # would therefore be a hard mask, not a decay. The seam instead draws one
-# access band per step, with probability proportional to its weight times its
-# available area, and ranks that band top.
+# access band (a row of the weights table) per step, with probability
+# proportional to its weight times its available area, and ranks that band's
+# polygons of the global top base rank above every other polygon.
 
 # The columns of an access weights table, in their documented order.
 accessWeightColumns <- function() {
@@ -25,8 +26,9 @@ accessWeightColumns <- function() {
 #'   any order, form one set. A type belongs to one set only.
 #' * `minKm`, `maxKm`: a band, from `minKm` (included) to `maxKm` (excluded),
 #'   in kilometres from the nearest road of the set. The bands of a set start at
-#'   0 and are contiguous: no gaps, no overlaps. The last band may end at `Inf`;
-#'   if it ends before, a polygon farther away gets weight 0 from that set.
+#'   0, are contiguous (no gaps, no overlaps) and the last ends at `Inf`, so
+#'   every polygon falls in exactly one band of each set, also when the set has
+#'   no road.
 #' * `weight`: a finite number at least 0.
 #' * `source`: where the weight comes from (may be empty).
 #' * `evidence`: why the weight has this value; never empty (an assumption is
@@ -36,7 +38,8 @@ accessWeightColumns <- function() {
 #'   `config/accessWeights/<name>.csv`).
 #' @param types A disturbanceTypes registry (see [registry()]).
 #' @return Invisibly, the table as a `data.table` with a column `set` (the
-#'   sorted types of the row joined by `|`), ordered by set and `minKm`. Stops,
+#'   sorted types of the row joined by `|`), ordered by set and `minKm`, and a
+#'   column `band`, the row number in that order. Stops,
 #'   naming the problem, on any error.
 #' @export
 validateAccessWeights <- function(weights, types = registry("disturbanceTypes")) {
@@ -50,12 +53,13 @@ validateAccessWeights <- function(weights, types = registry("disturbanceTypes"))
   w <- data.table::as.data.table(weights)[, cols, with = FALSE]
   if (!nrow(w)) fail("the table has no rows")
   if (!is.character(w$roadTypes) || anyNA(w$roadTypes)) fail("roadTypes must be text, never empty")
-  parts <- lapply(strsplit(w$roadTypes, "|", fixed = TRUE), function(p) sort(unique(trimws(p))))
-  if (any(vapply(parts, function(p) !length(p) || any(!nzchar(p)), logical(1)))) {
-    fail("roadTypes has an empty type in row(s) ",
-         paste(which(vapply(parts, function(p) !length(p) || any(!nzchar(p)), logical(1))),
-               collapse = ", "))
+  empty <- which(grepl("(^\\s*\\|)|(\\|\\s*$)|(\\|\\s*\\|)", w$roadTypes) |
+                   !nzchar(trimws(w$roadTypes)))
+  if (length(empty)) {
+    fail("roadTypes has an empty type (a leading, trailing or doubled |) in row(s) ",
+         paste(empty, collapse = ", "))
   }
+  parts <- lapply(strsplit(w$roadTypes, "|", fixed = TRUE), function(p) sort(unique(trimws(p))))
   known <- typeRules(types, "validateAccessWeights")$type
   unknown <- setdiff(unlist(parts), known)
   if (length(unknown)) {
@@ -99,82 +103,118 @@ validateAccessWeights <- function(weights, types = registry("disturbanceTypes"))
         fail("the bands of ", s, " overlap from ", nextMin[i], " to ", prevMax[i], " km")
       }
     }
+    if (!is.infinite(b$maxKm[nrow(b)])) {
+      fail("the last band of ", s, " must end at Inf (it ends at ", b$maxKm[nrow(b)], " km)")
+    }
   }
+  w[, band := seq_len(nrow(w))]
   invisible(w[])
 }
 
-#' Access weight of each potential polygon
+#' Access band of each potential polygon
 #'
 #' For each set of road types in `weights` (see [validateAccessWeights()]),
 #' the distance from each polygon to the nearest road of that set (0 where a
 #' road touches or crosses it; infinite where the set has no road) falls in one
-#' band and takes its weight. A polygon's weight is the largest over the sets.
-#' Roads of types in no set are ignored.
+#' band (one row of the table). A polygon's band is the row with the largest
+#' weight over the sets. **Ties** (rows of different sets with the same weight)
+#' go to the row whose road is nearer, then to the first row in the order of
+#' [validateAccessWeights()] (set, then `minKm`). Roads of types in no set are
+#' ignored.
 #'
 #' @param potential A polygon `SpatVector`, such as a generator potential layer.
 #' @param roads `NULL` or a line `SpatVector` with a column `type` (the
 #'   effective type in the year, from [statusAt()]). Projected to the CRS of
 #'   `potential` when they differ.
 #' @inheritParams validateAccessWeights
+#' @return A `data.table`, one row per polygon of `potential`: `band` (the row
+#'   number in the validated table), `roadTypes` (the set), `minKm`, `maxKm`,
+#'   `weight` and `distanceKm` (to the nearest road of that set).
+#' @export
+accessPolygonBands <- function(potential, roads, weights,
+                               types = registry("disturbanceTypes")) {
+  w <- validateAccessWeights(weights, types)
+  checkAccessLayers(potential, roads, "accessPolygonBands")
+  polygonBands(potential, roads, w)
+}
+
+#' Access weight of each potential polygon
+#'
+#' The weight of each polygon's band ([accessPolygonBands()]): the largest
+#' over the road-type sets.
+#'
+#' @inheritParams accessPolygonBands
 #' @return A numeric vector, one weight per polygon of `potential`.
 #' @export
 accessPolygonWeights <- function(potential, roads, weights,
                                  types = registry("disturbanceTypes")) {
-  w <- validateAccessWeights(weights, types)
-  checkAccessLayers(potential, roads, "accessPolygonWeights")
-  polygonWeights(potential, roads, w)
+  accessPolygonBands(potential, roads, weights, types)$weight
 }
 
 #' Access bands of a potential layer and their draw probabilities
 #'
-#' Groups the polygons of `potential` by their access weight
-#' ([accessPolygonWeights()]): a band is the polygons that share a weight. Its
-#' **available area** is the area, within the band, of the highest base rank
-#' present anywhere in the layer, so the draw only redistributes siting within
-#' the ground the generator would have used: a band holding none of the top rank
-#' is never drawn. The probability of a band is its weight times its available
-#' area, over the sum of these.
+#' One row per band, that is per row of the weights table, with the polygons
+#' whose band it is ([accessPolygonBands()]). Rows of equal weight stay
+#' separate bands. A band's **available area** is the area of the union of its
+#' polygons of the highest base rank present anywhere in the layer (overlaps
+#' count once, as the generator dissolves polygons of one rank; areas are
+#' planar in the layer's CRS, as the generator measures them), so the draw
+#' only redistributes siting within the ground the generator would have used:
+#' a band holding none of the top rank is never drawn. The probability of a
+#' band is its weight times its available area, over the sum of these
+#' (computed on rescaled values, so very large weights stay finite).
 #'
 #' The base rank is `PotentialBase` when the layer has it (a layer returned by
 #' [accessBandDraw()]), else `Potential`.
 #'
-#' @inheritParams accessPolygonWeights
-#' @return A `data.table`, one row per band in decreasing weight: `weight`,
-#'   `nPolygons`, `areaM2`, `availableAreaM2` and `probability` (all 0 when no
-#'   band has a weight above 0 and available area).
+#' @inheritParams accessPolygonBands
+#' @return A `data.table`, one row per band in the order of
+#'   [validateAccessWeights()]: `band`, `roadTypes` (the set), `minKm`, `maxKm`,
+#'   `weight`, `nPolygons`, `areaM2` (union of the band's polygons),
+#'   `availableAreaM2` and `probability` (all 0 when no band has a weight above
+#'   0 and available area).
 #' @export
 accessBandTable <- function(potential, roads, weights, types = registry("disturbanceTypes")) {
   w <- validateAccessWeights(weights, types)
   checkAccessLayers(potential, roads, "accessBandTable")
-  bandTable(potential, polygonWeights(potential, roads, w), baseRank(potential, "accessBandTable"))
+  bandTable(potential, polygonBands(potential, roads, w), w,
+            baseRank(potential, "accessBandTable"))
 }
 
-#' Draw an access band and rank it top
+#' Draw an access band and rank its top-rank ground first
 #'
 #' The access-weighted potential seam, one generator step at a time. It assigns
-#' each polygon of a potential layer an access band ([accessPolygonWeights()]),
+#' each polygon of a potential layer an access band ([accessPolygonBands()]),
 #' draws one band with probability proportional to its weight times its
-#' available area ([accessBandTable()]), and returns the layer with that band
-#' ranked top: `Potential = PotentialBase + offset` in the band, where the
-#' offset puts every polygon of the band above every polygon outside it, and
-#' `Potential = PotentialBase` elsewhere. Order within the band is preserved.
-#' The base rank is kept in `PotentialBase` and used by later calls, so
-#' offsets never stack.
+#' available area ([accessBandTable()]), and returns the layer with the drawn
+#' band's polygons **of the global top base rank** ranked above every other
+#' polygon: `Potential = PotentialBase + 1` for them and `Potential =
+#' PotentialBase` for every other polygon, in or out of the band. Lower-ranked
+#' polygons of the band are not promoted, so once the band's top-rank ground is
+#' used, the generator falls back through its ordinary rank order (free
+#' top-rank ground elsewhere before lower ranks). The base rank is kept in
+#' `PotentialBase` and used by later calls, so offsets never stack.
 #'
-#' The seam is off unless a caller passes a weights table. It moves siting
-#' only; it does not model induced development (roads built to reach new
-#' sites). One draw per step gives few draws per replicate, so the effect is
-#' noisy across replicates.
+#' Limits:
+#' * The seam is off unless a caller passes a weights table. It moves siting
+#'   only; it does not model induced development (roads built to reach new
+#'   sites). One draw per step gives few draws per replicate, so the effect is
+#'   noisy across replicates.
+#' * It suits origins the generator sites by rank order. Origins sited by
+#'   probability (the generator's `siteSelectionAsDistributing`) look up
+#'   weights by `Potential` value, which the promotion changes; callers must
+#'   not reweight layers those origins use.
+#' * When no band has a weight above 0 and available area, the base ranking is
+#'   returned, with a message. When the top base rank plus 1 is not
+#'   representable as a larger number (ranks beyond about 1e15), it stops.
 #'
-#' When no band has a weight above 0 and available area, the base ranking is
-#' returned, with a message.
-#'
-#' @inheritParams accessPolygonWeights
+#' @inheritParams accessPolygonBands
 #' @param seed A single seed, usually `streamSeed(runSeed, "accessBand")`.
 #' @param step A single whole number at least 1: the draw is the `step`-th
 #'   uniform of the stream started by `seed`, so successive generator steps of
-#'   a run get independent draws from one stream. The caller's random state is
-#'   left as it was ([withStream()]).
+#'   a run get independent draws from one stream. Pass the generator step index
+#'   within the run. The caller's random state is left as it was
+#'   ([withStream()]).
 #' @return `potential` with `Potential` set as above and `PotentialBase` added
 #'   (or kept).
 #' @export
@@ -194,18 +234,23 @@ accessBandDraw <- function(potential, roads, weights, seed, step = 1L,
   potential$PotentialBase <- base
   potential$Potential <- base
   if (!nrow(potential)) return(potential)
-  pw <- polygonWeights(potential, roads, w)
-  tab <- bandTable(potential, pw, base)
+  top <- max(base)
+  if (!(top + 1 > top)) {
+    fail("the top base rank ", format(top), " is out of the supported range: ",
+         "top + 1 is not a larger number, so a promotion cannot clear it")
+  }
+  pb <- polygonBands(potential, roads, w)
+  tab <- bandTable(potential, pb, w, base)
   if (sum(tab$probability) == 0) {
     message("accessBandDraw: no band has a weight above 0 and area of the top rank; ",
             "the base ranking is kept")
     return(potential)
   }
   u <- withStream(seed, stats::runif(step))[step]
-  drawn <- tab$weight[which(cumsum(tab$probability) >= u)[1L]]
-  if (is.na(drawn)) drawn <- tab$weight[max(which(tab$probability > 0))]
-  offset <- max(base) - min(base) + 1
-  potential$Potential <- base + ifelse(pw == drawn, offset, 0)
+  hit <- which(cumsum(tab$probability) >= u)[1L]
+  if (is.na(hit)) hit <- max(which(tab$probability > 0))
+  promote <- pb$band == tab$band[hit] & base == top
+  potential$Potential <- base + ifelse(promote, 1, 0)
   potential
 }
 
@@ -237,15 +282,20 @@ baseRank <- function(potential, caller) {
   b
 }
 
-# Weight of each polygon from a validated weights table.
-polygonWeights <- function(potential, roads, w) {
+# Band of each polygon from a validated weights table: per set, the row the
+# distance falls in; across sets, the largest weight, then the nearer road,
+# then the first row.
+polygonBands <- function(potential, roads, w) {
   n <- nrow(potential)
-  out <- numeric(n)
-  if (!n) return(out)
+  if (!n) {
+    return(data.table::data.table(band = integer(0), roadTypes = character(0), minKm = numeric(0),
+                                  maxKm = numeric(0), weight = numeric(0), distanceKm = numeric(0)))
+  }
   if (!is.null(roads) && nrow(roads) && !terra::same.crs(roads, potential)) {
     roads <- terra::project(roads, potential)
   }
-  for (s in unique(w$set)) {
+  sets <- unique(w$set)
+  cand <- lapply(sets, function(s) {
     b <- w[w$set == s]
     members <- strsplit(s, "|", fixed = TRUE)[[1]]
     r <- if (is.null(roads) || !nrow(roads)) NULL else roads[roads$type %in% members]
@@ -254,27 +304,60 @@ polygonWeights <- function(potential, roads, w) {
     } else {
       as.vector(terra::distance(potential, terra::aggregate(r))) / 1000
     }
+    # Bands start at 0 and end at Inf, so every distance has a row.
     k <- findInterval(d, b$minKm)
-    inBand <- k >= 1L & (d < b$maxKm[pmax(k, 1L)] | (is.infinite(d) & is.infinite(b$maxKm[pmax(k, 1L)])))
-    ws <- ifelse(inBand, b$weight[pmax(k, 1L)], 0)
-    out <- pmax(out, ws)
-  }
-  out
+    data.table::data.table(poly = seq_len(n), band = b$band[k], weight = b$weight[k],
+                           distanceKm = d)
+  })
+  cand <- data.table::rbindlist(cand)
+  data.table::setorderv(cand, c("poly", "weight", "distanceKm", "band"), order = c(1L, -1L, 1L, 1L))
+  best <- cand[!duplicated(cand$poly)]
+  out <- data.table::data.table(band = best$band, roadTypes = w$set[best$band],
+                                minKm = w$minKm[best$band], maxKm = w$maxKm[best$band],
+                                weight = best$weight, distanceKm = best$distanceKm)
+  out[]
 }
 
-# One row per band (polygons sharing a weight), in decreasing weight.
-bandTable <- function(potential, pw, base) {
-  if (!nrow(potential)) {
-    return(data.table::data.table(weight = numeric(0), nPolygons = integer(0), areaM2 = numeric(0),
-                                  availableAreaM2 = numeric(0), probability = numeric(0)))
-  }
-  area <- terra::expanse(potential, unit = "m")
+# Union of some polygons of a layer as one geometry (NULL when none).
+unionOf <- function(potential, idx) {
+  if (!length(idx)) return(NULL)
+  x <- potential[idx]
+  if (length(idx) > 1L) x <- terra::aggregate(x, dissolve = TRUE)
+  x
+}
+
+# One row per band (row of the validated table), in table order. Union areas
+# are planar in the layer CRS, as the generator measures them
+# (rankWeights.R uses transform = FALSE).
+bandTable <- function(potential, pb, w, base) {
   top <- base == max(base)
-  dt <- data.table::data.table(weight = pw, area = area, top = top)
-  tab <- dt[, list(nPolygons = .N, areaM2 = sum(area), availableAreaM2 = sum(area[top])),
-            by = "weight"]
-  data.table::setorderv(tab, "weight", order = -1L)
-  score <- tab$weight * tab$availableAreaM2
+  geoms <- list()
+  key <- character(0)
+  for (k in w$band) {
+    inBand <- which(pb$band == k)
+    for (what in c("area", "avail")) {
+      idx <- if (what == "area") inBand else inBand[top[inBand]]
+      g <- unionOf(potential, idx)
+      if (!is.null(g)) {
+        terra::values(g) <- NULL
+        geoms[[length(geoms) + 1L]] <- g
+        key <- c(key, paste(what, k))
+      }
+    }
+  }
+  areas <- if (length(geoms)) terra::expanse(do.call(rbind, geoms), unit = "m", transform = FALSE) else numeric(0)
+  areaOf <- function(what) {
+    v <- areas[match(paste(what, w$band), key)]
+    ifelse(is.na(v), 0, v)
+  }
+  tab <- data.table::data.table(band = w$band, roadTypes = w$set, minKm = w$minKm,
+                                maxKm = w$maxKm, weight = w$weight,
+                                nPolygons = tabulate(pb$band, nbins = nrow(w)),
+                                areaM2 = areaOf("area"), availableAreaM2 = areaOf("avail"))
+  # Rescale before multiplying, so large weights and areas stay finite.
+  mw <- max(tab$weight)
+  ma <- max(tab$availableAreaM2)
+  score <- if (mw > 0 && ma > 0) (tab$weight / mw) * (tab$availableAreaM2 / ma) else 0 * tab$weight
   tab[, probability := if (sum(score) > 0) score / sum(score) else 0]
   tab[]
 }
