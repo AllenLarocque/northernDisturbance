@@ -168,7 +168,7 @@ test_that("assignTier: a non-plan variant keeps tier NA", {
     framework = "bathurstCLDF", variant = "wider", parentVariant = "plan",
     metric = "areaUnionKm2",
     bufferRule = "byType", mergeRule = "unionPrecedence", fireTreatment = "separate",
-    specialFun = NA_character_, methodVerified = NA,
+    specialFun = NA_character_, methodVerified = NA, zoiScale = NA_real_,
     countsInventories = NA_character_, countsOrigins = NA_character_,
     source = NA_character_, evidence = "test"))
   fw$methodVerified[fw$variant == "plan"] <- TRUE

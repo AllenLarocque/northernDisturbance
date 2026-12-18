@@ -174,7 +174,8 @@ unitMetrics <- function(zones, units, framework, variant, year, run,
 #' Assign plan tiers to framework metrics
 #'
 #' Fills `tier` for the plan total rows (`variant` `"plan"`, `type` `NA`) that
-#' are eligible, from the thresholds of their framework, unit and metric: the
+#' are eligible (every other variant, a sensitivity variant included, keeps
+#' `NA`; see [hypotheticalTier()]), from the thresholds of their framework, unit and metric: the
 #' tier with `lower <= value < upper`, or `lower <= value <= upper` when its
 #' `upperInclusive` is `TRUE`; the next tier's `lower` is then exclusive. This
 #' encodes the plan's wording as data: the Bathurst Range Plan (2019, Tables 3
@@ -337,6 +338,56 @@ assignTier <- function(dt, thresholds = registry("thresholds"),
     }
   }
   data.table::set(out, j = "tier", value = tier)
+  out
+}
+
+#' The tier a variant row would have on its plan's ladder
+#'
+#' Variant rows are never tiered: [assignTier()] tiers only the `plan` variant.
+#' For a sensitivity variant (such as `zoiHalf` or `zoiDouble`) it is still
+#' useful to show where its value falls on the plan's thresholds. This gives,
+#' for each row of a variant whose [variantChain()] reaches `plan`, the tier
+#' [assignTier()] would give the same row under variant `plan`: the same
+#' eligibility (`frameworkUnits`, `units`), ladder and boundaries. It is
+#' hypothetical: the variant is not the plan's method, so the tier is not a
+#' plan tier and is never written to `tier`.
+#'
+#' `NA` for the `plan` rows themselves (their tier is in `tier`), for rows of a
+#' variant outside the plan's chain, and for rows that are not eligible
+#' (contribution rows and untiered metrics or units).
+#'
+#' @inheritParams assignTier
+#' @return A character vector, one tier name or `NA` per row of `dt`.
+#' @export
+hypotheticalTier <- function(dt, thresholds = registry("thresholds"),
+                             frameworks = registry("frameworks"),
+                             frameworkUnits = registry("frameworkUnits"),
+                             units = NULL, unitSets = NULL) {
+  stopifnot(is.data.frame(dt))
+  if (!identical(names(dt), metricsColumns)) {
+    stop("hypotheticalTier: dt columns must be, in order: ",
+         paste(metricsColumns, collapse = ", "), call. = FALSE)
+  }
+  out <- rep(NA_character_, nrow(dt))
+  if (!nrow(dt)) return(out)
+  validateRegistry("frameworks", frameworks)
+  # Joined on the two key columns, never on a pasted key.
+  key <- data.table::data.table(framework = as.character(dt$framework),
+                                variant = as.character(dt$variant))
+  pairs <- unique(key)
+  pairs <- pairs[pairs$variant != "plan"]
+  underPlan <- vapply(seq_len(nrow(pairs)), function(i) {
+    "plan" %in% variantChain(pairs$framework[i], pairs$variant[i], frameworks)
+  }, logical(1))
+  pairs <- pairs[underPlan]
+  rows <- which(!is.na(pairs[key, on = c("framework", "variant"), which = TRUE,
+                             mult = "first"]))
+  if (!length(rows)) return(out)
+  asPlan <- data.table::copy(data.table::as.data.table(dt)[rows])
+  data.table::set(asPlan, j = "variant", value = "plan")
+  out[rows] <- assignTier(asPlan, thresholds = thresholds, frameworks = frameworks,
+                          frameworkUnits = frameworkUnits, units = units,
+                          unitSets = unitSets)$tier
   out
 }
 

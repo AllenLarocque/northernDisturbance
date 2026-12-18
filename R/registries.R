@@ -98,6 +98,10 @@ registryColumns <- function(name) {
     frameworks = c(framework = chr, variant = chr, parentVariant = chr,
                    metric = chr, bufferRule = chr, mergeRule = chr, fireTreatment = chr,
                    specialFun = chr, methodVerified = "logical",
+                   # zoiScale: the variant's own factor on every zone width (rule,
+                   # range and feature override), never inherited; NA is 1 (see
+                   # frameworkMethod() and variantZoiRules()).
+                   zoiScale = num,
                    # "|"-separated inventories and feature origins the framework
                    # counts, inherited along the variant chain (see
                    # checkInventories()).
@@ -146,7 +150,8 @@ checkRegistryName <- function(name, caller) {
 #' present is taken as given for every row of that table, `NA` included (so
 #' an override table that lists `recoveryRule` with `NA` clears it on all its
 #' rows). A row whose key is not in the shipped registry is a new row and the
-#' table must carry every column.
+#' table must carry every column, except `frameworks` `zoiScale`: a new row may
+#' omit it and then takes 1, so tables written before the column still work.
 #'
 #' @param name A registry name, one of `names(registryKeys())`.
 #' @param overrides Optional `data.frame` with the key columns and any of the
@@ -206,6 +211,10 @@ asColumnClass <- function(col, cl) {
   col
 }
 
+# Defaults, per registry, of columns a new override row may omit (see
+# applyOverrides()).
+newRowDefaults <- list(frameworks = list(zoiScale = 1))
+
 # Replaces rows of dt that share a key with a row of ov; appends the rest.
 # ov may be partial: key columns are required; a column absent from ov is
 # taken from the row of dt with the same key; a column present is taken as
@@ -240,8 +249,16 @@ applyOverrides <- function(name, dt, ov, unitSets = NULL) {
          idList(keyString(ov, keys)[dupKey]))
   }
   m <- dt[ov[, keys, with = FALSE], on = keys, which = TRUE, mult = "first"]
-  absent <- setdiff(names(cols), names(ov))
   fresh <- is.na(m)
+  # Columns added after a registry's first release: a new row that omits one
+  # takes its default (tables written before the column keep working); an
+  # existing row takes the shipped value, as for any absent column.
+  for (nm in setdiff(names(newRowDefaults[[name]]), names(ov))) {
+    v <- asColumnClass(dt[[nm]][m], cols[[nm]])
+    v[fresh] <- newRowDefaults[[name]][[nm]]
+    data.table::set(ov, j = nm, value = v)
+  }
+  absent <- setdiff(names(cols), names(ov))
   if (length(absent) && any(fresh)) {
     fail("a new row (", idList(keyString(ov, keys)[fresh]), ") needs every column; ",
          "columns missing from the override table: ", idList(absent))
@@ -290,7 +307,8 @@ keyString <- function(dt, keys) {
 #'   `unitSets`, a missing `unitsSource` or not exactly one of `unitField` and
 #'   `unitConst`, and, for `frameworkUnits`, a missing `tiered` or a `unitFilter` on
 #'   an untiered row, and, for `thresholds`, a missing `upperInclusive`, `tierOrder` or `metric`, and, for
-#'   `frameworks`, a `bufferRule` that is not `byType` or `uniform:<M>`, a `mergeRule` that is
+#'   `frameworks`, a `zoiScale` that is not a finite number above 0, a
+#'   `bufferRule` that is not `byType` or `uniform:<M>`, a `mergeRule` that is
 #'   not `unionPrecedence` or `unionFire`, a `fireTreatment` that is not `separate` or `merged:<N>`
 #'   (N a whole number of years, 1 to 200), and, for
 #'   `recordCorrections`, a `field` that is not one of [correctionFields()] or a
@@ -555,6 +573,11 @@ validateRegistry <- function(name, dt, unitSets = NULL, .partial = FALSE) {
              idList(paste0(key[bad], " = ", v[bad])))
       }
     }
+    bad <- !is.na(dt$zoiScale) & !(is.finite(dt$zoiScale) & dt$zoiScale > 0)
+    if (any(bad)) {
+      fail("zoiScale must be a finite number above 0 (or empty for 1): ",
+           idList(paste0(key[bad], " = ", dt$zoiScale[bad])))
+    }
     org <- unique(unlist(strsplit(dt$countsOrigins[!is.na(dt$countsOrigins)], "|", fixed = TRUE)))
     bad <- setdiff(org, originLevels())
     if (length(bad)) {
@@ -715,8 +738,9 @@ parseFireTreatment <- function(fireTreatment) {
 #' `countsInventories` and `countsOrigins` come
 #' from the most specific variant of the chain where they are not `NA`. A
 #' child variant therefore lists only the fields it changes. `methodVerified`
-#' is the variant's own, never inherited (an `NA` gives `FALSE`), and
-#' `zoiScale` is `1` until the registry has the column.
+#' is the variant's own, never inherited (an `NA` gives `FALSE`), and so is
+#' `zoiScale` (an `NA` gives `1`): a child of a scaling variant is not scaled
+#' unless it says so.
 #'
 #' @param framework A framework name.
 #' @param variant A variant of `framework`.
@@ -743,7 +767,7 @@ frameworkMethod <- function(framework, variant, frameworks = registry("framework
     countsInventories = first("countsInventories"),
     countsOrigins = first("countsOrigins"),
     methodVerified = isTRUE(fw$methodVerified[1L]),
-    zoiScale = 1)
+    zoiScale = if (is.na(fw$zoiScale[1L])) 1 else as.double(fw$zoiScale[1L]))
 }
 
 #' Zone-of-influence rules for a framework variant
@@ -811,6 +835,42 @@ sampleZoi <- function(rules, seed) {
   used[ranged] <- stats::runif(sum(ranged), out$zoiM[ranged], out$zoiMaxM[ranged])
   data.table::set(out, j = "zoiUsedM", value = used)
   out
+}
+
+#' Zone-of-influence rules of a variant, sampled and scaled
+#'
+#' The rules [buildInfluence()] uses: [resolveZoiRules()], then [sampleZoi()]
+#' with `seed`, then every width times the variant's `zoiScale` (see
+#' [frameworkMethod()]). `zoiM`, `zoiMaxM` and `zoiUsedM` are all scaled, so a
+#' ranged rule from 1000 to 2000 m under a `zoiScale` of 2 reads 2000 to 4000 m
+#' and its draw is exactly twice the draw of an unscaled variant with the same
+#' rules and seed (the draw is made on the unscaled range, then scaled). The
+#' call stops if a scaled draw falls outside its scaled range.
+#'
+#' @param framework,variant The framework variant.
+#' @param seed A single integer seed for [sampleZoi()]: one per replicate, the
+#'   same for every variant, so the variants of a replicate share its draw.
+#' @param rules A zoiRules registry.
+#' @param frameworks A frameworks registry.
+#' @return The result of [sampleZoi()] with `zoiM`, `zoiMaxM` and `zoiUsedM`
+#'   scaled and a column `zoiScale`.
+#' @export
+variantZoiRules <- function(framework, variant, seed = 1L, rules = registry("zoiRules"),
+                            frameworks = registry("frameworks")) {
+  s <- frameworkMethod(framework, variant, frameworks)$zoiScale
+  r <- sampleZoi(resolveZoiRules(framework, variant, rules, frameworks), seed)
+  for (col in c("zoiM", "zoiMaxM", "zoiUsedM")) {
+    data.table::set(r, j = col, value = as.double(r[[col]]) * s)
+  }
+  data.table::set(r, j = "zoiScale", value = rep(s, nrow(r)))
+  ranged <- !is.na(r$zoiMaxM)
+  bad <- ranged & (r$zoiUsedM < r$zoiM | r$zoiUsedM > r$zoiMaxM)
+  if (any(bad)) {
+    stop("variantZoiRules: scaled draws outside their scaled range for types: ",
+         idList(r$type[bad]), " (framework ", framework, ", variant ", variant, ")",
+         call. = FALSE)
+  }
+  r
 }
 
 #' Check a list of registry overrides

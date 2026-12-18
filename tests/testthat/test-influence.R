@@ -277,7 +277,7 @@ childFrameworks <- function() {
     framework = "bathurstCLDF", variant = "planChild", parentVariant = "plan",
     metric = "areaUnionKm2",
     bufferRule = "byType", mergeRule = "unionPrecedence",
-    fireTreatment = "separate", specialFun = NA_character_, methodVerified = NA,
+    fireTreatment = "separate", specialFun = NA_character_, methodVerified = NA, zoiScale = NA_real_,
     countsInventories = NA_character_, countsOrigins = NA_character_,
     source = NA_character_, evidence = "test"))
 }
@@ -342,7 +342,7 @@ withLines <- function(type, n = 1L) {
 # frameworks with a bestScience child of bathurstCLDF/plan.
 childFrameworks <- function() {
   fw <- registry("frameworks")
-  child <- data.table::copy(fw[fw$framework == "bathurstCLDF"])
+  child <- data.table::copy(fw[fw$framework == "bathurstCLDF" & fw$variant == "plan"])
   for (nm in setdiff(names(child), c("framework", "evidence"))) {
     data.table::set(child, j = nm, value = child[[nm]][NA_integer_])
   }
@@ -393,7 +393,9 @@ test_that("a child variant inherits none unless it lists its own row", {
   own$variant <- "bestScience"
   own$countsStatus <- "active"
   own$priority <- 19
-  out <- best(rbind(rules, own))
+  # The child's own row wins over the plan's feature override (both 500 m here).
+  expect_message(out <- best(rbind(rules, own)),
+                 "1 inherited feature override.*child rule wins.*ilcCodeSL \\(1\\)")
   expect_identical(out$type, c("settlement", "ilcCodeSL"))
   b <- terra::buffer(terra::vect("LINESTRING (0 110000, 10000 110000)", crs = crs), 504,
                      quadsegs = q)
