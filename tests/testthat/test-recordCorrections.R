@@ -1,23 +1,25 @@
 # Corrections of single source records (registry recordCorrections), applied by
-# runAdapters(). Small in-memory fixtures in ESRI:102002; no network.
+# each adapter. Small in-memory fixtures in ESRI:102002; no network.
 
 # A 1 km square at x0 (m).
 rcSq <- function(x0 = 0) {
   sprintf("POLYGON ((%f 0, %f 0, %f 1000, %f 1000, %f 0))", x0, x0 + 1000, x0 + 1000, x0, x0)
 }
-rcAreas <- function(UID, type = "Remediation", on = 2001L, off = 2025L, version = "Current",
-                    x0 = 0) {
-  v <- terra::vect(rcSq(rep_len(x0, length(UID)) + 5000 * (seq_along(UID) - 1)),
-                   crs = "ESRI:102002")
+# ILC areas, 5 km apart.
+rcAreas <- function(UID, type = "Remediation", on = 2001L, off = 2025L, version = "Current") {
+  v <- terra::vect(rcSq(20000 * (seq_along(UID) - 1)), crs = "ESRI:102002")
   terra::values(v) <- data.frame(UID = UID, DisturbanceType = type, FootprintArea_Ha = 100,
                                  YearOnLandscape = on, YearOffOrChanged = off,
                                  Version = version, HistoricReason = NA_character_)
   v
 }
-rcLines <- function(UID, type = "Winter Road", zoi = 1000) {
-  v <- terra::vect(rep("LINESTRING (50000 0, 60000 0)", length(UID)), crs = "ESRI:102002")
-  terra::values(v) <- data.frame(UID = UID, DisturbanceType = type, FCODE = NA_character_,
-                                 ZOI = zoi, Priority = NA_real_, LinearWidth_m = 10,
+# ILC lines, 10 km long, 20 km apart.
+rcLines <- function(UID, type = "Winter Road", zoi = 1000, fcode = NA_character_,
+                    width = 10) {
+  y <- 20000 * (seq_along(UID) - 1)
+  v <- terra::vect(sprintf("LINESTRING (50000 %f, 60000 %f)", y, y), crs = "ESRI:102002")
+  terra::values(v) <- data.frame(UID = UID, DisturbanceType = type, FCODE = fcode,
+                                 ZOI = zoi, Priority = NA_real_, LinearWidth_m = width,
                                  YearOnLandscape = 2001L, YearOffOrChanged = 2025L,
                                  Version = "Current", HistoricReason = NA_character_)
   v
@@ -37,6 +39,8 @@ rcZones <- function(out, year = 2020L) {
                                   framework = "bathurstCLDF", variant = "plan", year = year,
                                   sources = registry("sources")))
 }
+# Area of a 1 km square with a zone of z m: (1000 + 2z)^2 less the rounded corners.
+squareZone <- function(z) (1000 + 2 * z)^2 - (4 - pi) * z^2
 
 test_that("the shipped registry holds the Tundra row, typed and sourced", {
   rc <- registry("recordCorrections")
@@ -49,8 +53,16 @@ test_that("the shipped registry holds the Tundra row, typed and sourced", {
   expect_true(row$value %in% registry("disturbanceTypes")$type)
   expect_false(is.na(row$source))
   expect_match(row$evidence, "MINE_PAST")
+  expect_match(row$evidence, "overlap check of the live layers recorded 2026-12-16")
   # No row for any other record yet.
   expect_identical(nrow(rc), 1L)
+})
+
+test_that("one place defines the correction fields and their handlers", {
+  expect_identical(correctionFields(), names(northernDisturbance:::correctionHandlers))
+  for (f in correctionFields()) {
+    expect_true(all(c("check", "apply") %in% names(northernDisturbance:::correctionHandlers[[f]])))
+  }
 })
 
 test_that("a type correction changes the type and the zone used", {
@@ -67,22 +79,81 @@ test_that("a type correction changes the type and the zone used", {
   expect_identical(a$corrected, c("type", NA))
   z <- rcZones(after)
   expect_identical(unique(z$type), "mineClosed")
-  # A 1 km square with a 5 km zone: (1 + 2 * 5)^2 km2 less the rounded corners.
-  full <- 11000^2
-  corners <- 4 * 5000^2 - pi * 5000^2
-  expect_equal(sum(z$area_m2), full - corners, tolerance = 0.01)
+  expect_equal(sum(z$area_m2), squareZone(5000), tolerance = 0.01)
 })
 
-test_that("the shipped Tundra row corrects ILC area 1002082 by default", {
-  out <- suppressMessages(runAdapters(list(ilcAreas = rcAreas(c("1002082", "1002173")))))
-  a <- out$features$attr
-  expect_identical(a$type, c("mineClosed", "remediation"))
-  expect_identical(a$corrected, c("type", NA))
+test_that("the shipped Tundra row corrects ILC area 1002082, also from adaptILC() directly", {
+  # As the live records: both Historic (2001-2023, a duplicate removed), 1002173
+  # Miscellaneous on the same ground, and a Current record elsewhere.
+  v <- rcAreas(c("1002082", "1002173", "C1"), type = c("Remediation", "Miscellaneous", "Camp"),
+               on = 2001L, off = c(2023L, 2023L, 2025L),
+               version = c("Historic", "Historic", "Current"))
+  atts <- terra::values(v)
+  v <- terra::vect(c(rcSq(0), rcSq(0), rcSq(40000)), crs = "ESRI:102002")
+  terra::values(v) <- atts
+  for (out in list(suppressMessages(runAdapters(list(ilcAreas = v))),
+                   suppressMessages(adaptILC(areas = v)))) {
+    a <- out$features$attr
+    expect_identical(a$type, c("mineClosed", "misc", "camp"))
+    expect_identical(a$corrected, c("type", NA, NA))
+    z <- rcZones(out, 2020L)
+    # The 5 km zone of the shipped row, with 1002173's 1 km zone inside it.
+    expect_equal(sum(z$area_m2[z$type %in% c("mineClosed", "misc")]), squareZone(5000),
+                 tolerance = 0.01)
+    expect_true("mineClosed" %in% z$type)
+  }
+  expect_message(adaptILC(areas = v), "1 records corrected.*ilcAreas:1002082")
+})
+
+test_that("a correction resolves a label and code conflict of an ILC line", {
+  l <- rcLines(c("L1", "L2"), fcode = c("MINE_PAST", NA))
+  expect_error(suppressMessages(adaptILC(l, corrections = noCorrections())),
+               "FCODE and DisturbanceType disagree.*L1")
+  out <- suppressMessages(adaptILC(l, corrections = rcTable("ilcLines", "L1")))
+  expect_identical(out$features$attr$type, c("mineClosed", "winterRoad"))
+  expect_identical(out$features$attr$corrected, c("type", NA))
+})
+
+test_that("a correction resolves a type-dependent check: priority and width", {
+  rules <- data.table::copy(resolveZoiRules("bathurstCLDF", "plan"))
+  rules[type == "winterRoad", priority := NA_real_]
+  l <- rcLines(c("L1"))
+  expect_error(suppressMessages(adaptILC(l, rules = rules, corrections = noCorrections())),
+               "no priority")
+  out <- suppressMessages(adaptILC(l, rules = rules, corrections = rcTable("ilcLines", "L1",
+                                                                          value = "highway")))
+  expect_identical(out$features$attr$type, "highway")
+  # The width check reads the corrected type: a camp line with no width stops, a
+  # winter road takes the type's default.
+  l <- rcLines("L1", type = "Camp", width = NA_real_)
+  expect_error(suppressMessages(adaptILC(l, corrections = noCorrections())), "width")
+  out <- suppressMessages(adaptILC(l, corrections = rcTable("ilcLines", "L1",
+                                                            value = "winterRoad")))
+  expect_identical(out$features$attr$type, "winterRoad")
+})
+
+test_that("the CLDF footprint adapter looks up the corrected type's rule", {
+  v <- terra::vect(c(rcSq(0), rcSq(40000)), crs = "ESRI:102002")
+  terra::values(v) <- data.frame(OBJECTID = c(1L, 2L), T1_FCODE = c("MINE_ACTIV", "MINE_ACTIV"),
+                                 T1_SEASON = "A", T1_ZOI = 14000)
+  out <- suppressMessages(adaptCLDFFootprint(v, corrections = rcTable("cldfFootprint", "1")))
+  expect_identical(out$features$attr$type, c("mineClosed", "mineActive"))
+  # The record's own zone was for the old type: the new type's rule applies.
+  expect_identical(out$overrides$featureID, "cldfFootprint:2")
+})
+
+test_that("the ECCC adapters apply corrections", {
+  v <- terra::vect("LINESTRING (0 0, 1000 0)", crs = "ESRI:102002")
+  terra::values(v) <- data.frame(OBJECTID = 7L, Class = "Road", HDYR = "2020", Year_added = 2015L)
+  out <- suppressMessages(adaptECCC(lines = v, corrections = rcTable("ecccHumanLines", "7",
+                                                                     value = "highway")))
+  expect_identical(out$features$attr$type, "highway")
+  expect_identical(out$features$attr$corrected, "type")
 })
 
 test_that("a correction applies to every version of the record", {
   # The record's retired (Historic) version in the whole ILC, and its Current
-  # version in the ILC supplement to ECCC: the same layer under another source key.
+  # version in the ILC supplement to ECCC: the same records, one record namespace.
   whole <- rcAreas(c("A1", "B1"), on = c(2001L, 2001L), off = c(2023L, 2025L),
                    version = c("Historic", "Current"))
   newer <- rcAreas(c("A1", "B1"), on = 2024L)
@@ -98,25 +169,85 @@ test_that("a correction applies to every version of the record", {
     st <- statusAt(out$features, y)
     expect_identical(st$type[st$featureID == "ilcAreas:A1"], "mineClosed", info = y)
   }
-  # A row keyed to the other source key of the layer corrects the same features.
+  # A row keyed to the other source key of the namespace corrects the same features.
   other <- rcRun(list(ilcAreas = whole, ilcAreasAfterECCC = newer),
                  rcTable("ilcAreasAfterECCC"))
   expect_identical(other$features$attr$type, a$type)
-  # Two rows for one feature and field stop.
-  expect_error(rcRun(list(ilcAreas = whole), rbind(rcTable(), rcTable("ilcAreasAfterECCC"))),
-               "corrected twice.*ilcAreas:A1")
 })
 
-test_that("a type correction drops the record's own zone override", {
-  out <- rcRun(list(ilcLines = rcLines(c("L1", "L2"))),
-               rcTable("ilcLines", "L1", value = "highway"))
+test_that("several features of one source record are all corrected", {
+  # Already-adapted features that share source key and sourceID (versions with
+  # distinct feature IDs).
+  attr <- data.table::data.table(featureID = c("x:1", "x:2", "x:3"),
+                                 type = c("remediation", "remediation", "camp"),
+                                 source = "ilcAreas", sourceID = c("A1", "A1", "B1"))
+  out <- suppressMessages(northernDisturbance:::correctRecords(
+    attr, rcTable(), registry("sources"), registry("disturbanceTypes"), "test"))
+  expect_identical(out$attr$type, c("mineClosed", "mineClosed", "camp"))
+  expect_identical(out$attr$corrected, c("type", "type", NA))
+  expect_identical(out$changed$type, c(TRUE, TRUE, FALSE))
+})
+
+test_that("record namespaces, not urls, decide which features a row corrects", {
+  whole <- rcAreas(c("A1", "B1"), on = c(2001L, 2001L), off = c(2023L, 2025L),
+                   version = c("Historic", "Current"))
+  newer <- rcAreas(c("A1", "B1"), on = 2024L)
+  layers <- list(ilcAreas = whole, ilcAreasAfterECCC = newer)
+  src <- registry("sources")
+  expect_identical(src[sourceKey == "ilcAreasAfterECCC"]$recordNamespace, "ilcAreas")
+  expect_identical(src[sourceKey == "ilcLinesAfterECCC"]$recordNamespace, "ilcLines")
+  # A changed url (a trailing slash) does not change the matching.
+  slash <- data.table::copy(src)[sourceKey == "ilcAreasAfterECCC", url := paste0(url, "/")]
+  out <- rcRun(layers, rcTable(), sources = slash)
+  expect_identical(out$features$attr$type, c("mineClosed", "remediation", "mineClosed",
+                                             "remediation"))
+  # The same url in another namespace does not share the correction.
+  own <- data.table::copy(src)[sourceKey == "ilcAreasAfterECCC", recordNamespace := NA_character_]
+  out <- rcRun(layers, rcTable(), sources = own)
+  expect_identical(out$features$attr$type, c("mineClosed", "remediation", "remediation",
+                                             "remediation"))
+  # Two rows for one record and field in one namespace stop, even when the
+  # record is absent.
+  expect_error(rcRun(layers, rbind(rcTable(sourceID = "Z9"),
+                                   rcTable("ilcAreasAfterECCC", sourceID = "Z9"))),
+               "one record and field.*ilcAreas / Z9 / type.*ilcAreasAfterECCC / Z9 / type")
+  # A namespace must be the key of a source that has no namespace of its own.
+  bad <- data.table::copy(src)[sourceKey == "ilcAreasAfterECCC", recordNamespace := "nowhere"]
+  expect_error(validateRegistry("sources", bad), "recordNamespace.*ilcAreasAfterECCC = nowhere")
+})
+
+test_that("a same-type correction keeps the record's own zone", {
+  # A winter road with its own 300 m zone; the row confirms its type.
+  l <- rcLines(c("L1"), zoi = 300)
+  out <- rcRun(list(ilcLines = l), rcTable("ilcLines", "L1", value = "winterRoad"))
+  expect_identical(out$features$attr$type, "winterRoad")
+  expect_identical(out$features$attr$corrected, "type")
+  expect_identical(out$overrides$featureID, "ilcLines:L1")
+  expect_identical(out$corrections$nFeatures, 1L)
+  plain <- rcRun(list(ilcLines = l))
+  expect_equal(sum(rcZones(out)$area_m2), sum(rcZones(plain)$area_m2))
+  # A type change drops it.
+  out <- rcRun(list(ilcLines = rcLines(c("L1", "L2"))), rcTable("ilcLines", "L1", value = "highway"))
   expect_identical(out$features$attr$type, c("highway", "winterRoad"))
   expect_identical(out$overrides$featureID, "ilcLines:L2")
 })
 
-test_that("an unknown sourceKey stops, naming the row", {
+test_that("an unknown sourceKey in a given table stops, naming the row", {
   expect_error(rcRun(list(ilcAreas = rcAreas("A1")), rcTable("ilcAreaz")),
                "unknown sourceKey.*ilcAreaz / A1 / type")
+  expect_error(suppressMessages(adaptILC(areas = rcAreas("A1"), corrections = rcTable("ilcAreaz"))),
+               "unknown sourceKey.*ilcAreaz / A1 / type")
+})
+
+test_that("shipped rows of a source not in the build's catalog are unused, not errors", {
+  one <- registry("sources")[sourceKey == "ilcLines"]
+  expect_message(out <- runAdapters(list(ilcLines = rcLines("L1")), sources = one),
+                 "not in this build.*ilcAreas / 1002082 / type")
+  expect_identical(out$corrections$nFeatures, 0L)
+  expect_identical(out$features$attr$type, "winterRoad")
+  # A given table is checked against the given sources.
+  expect_error(rcRun(list(ilcLines = rcLines("L1")), rcTable(), sources = one),
+               "unknown sourceKey.*ilcAreas / A1 / type")
 })
 
 test_that("an unknown target type stops, naming the row", {
@@ -151,27 +282,32 @@ test_that("an unknown field or a missing value stops, naming the row", {
                "value is missing.*ilcAreas / A1 / type")
 })
 
-test_that("a correction whose record is not in the build is a message and reported unused", {
+test_that("unused corrections: one message telling absent records from absent sources", {
   rc <- rbind(rcTable(), rcTable(sourceID = "Z9"), rcTable("cldfFootprint", "7"))
-  expect_message(out <- runAdapters(list(ilcAreas = rcAreas(c("A1", "A2"))), corrections = rc),
-                 "2 corrections whose record is not in the features.*ilcAreas / Z9 / type.*cldfFootprint / 7 / type")
+  msgs <- testthat::capture_messages(
+    out <- runAdapters(list(ilcAreas = rcAreas(c("A1", "A2"))), corrections = rc))
+  unused <- grep("not used", msgs, value = TRUE)
+  expect_length(unused, 1L)
+  expect_match(unused, "record not found in the layers searched: ilcAreas / Z9 / type")
+  expect_match(unused, "source not in this build: cldfFootprint / 7 / type")
   expect_identical(out$corrections$nFeatures, c(1L, 0L, 0L))
+  expect_identical(out$corrections$usage, c("applied", "recordNotFound", "sourceNotInBuild"))
   expect_identical(out$features$attr$type, c("mineClosed", "remediation"))
   # All used: no such message.
-  expect_no_message(runAdapters(list(ilcAreas = rcAreas(c("A1"), version = "Current")),
-                                corrections = rcTable()),
-                    message = "not in the features")
+  expect_no_message(runAdapters(list(ilcAreas = rcAreas("A1")), corrections = rcTable()),
+                    message = "not used")
 })
 
 test_that("a build without corrections is unchanged", {
   layers <- list(ilcAreas = rcAreas(c("A1", "A2")), ilcLines = rcLines("L1"))
   plain <- rcRun(layers)
-  direct <- suppressMessages(adaptILC(lines = layers$ilcLines, areas = layers$ilcAreas))
+  direct <- suppressMessages(adaptILC(lines = layers$ilcLines, areas = layers$ilcAreas,
+                                      corrections = noCorrections()))
   expect_identical(plain$features$attr, direct$features$attr)
   expect_identical(plain$overrides, direct$overrides)
   expect_true(all(is.na(plain$features$attr$corrected)))
   expect_identical(nrow(plain$corrections), 0L)
-  # A correction table with no row for these records changes nothing either.
+  # A table with no row for these records changes nothing either.
   other <- rcRun(layers, rcTable(sourceID = "Z9"))
   expect_identical(other$features$attr, direct$features$attr)
   expect_identical(other$overrides, direct$overrides)
@@ -179,11 +315,26 @@ test_that("a build without corrections is unchanged", {
 
 test_that("corrected is part of the schema; an older object upgrades with NA", {
   expect_identical(tail(names(featureColumns()), 1L), "corrected")
-  x <- suppressMessages(adaptILC(areas = rcAreas("A1")))$features
+  x <- suppressMessages(adaptILC(areas = rcAreas("A1"), corrections = noCorrections()))$features
   legacy <- x
   legacy$attr <- data.table::copy(x$attr)[, corrected := NULL]
   expect_error(validateFeatures(legacy), "upgrade")
   up <- validateFeatures(legacy, upgrade = TRUE)
   expect_identical(up$attr, x$attr)
   expect_identical(queryFeatures(legacy)$attr, x$attr)
+})
+
+test_that("an object of the transitions schema without corrected upgrades without the old checks", {
+  # A feature loaded recovered with an observed end is valid in the current
+  # schema; only the old ageing could not be told from it.
+  attr <- data.table::data.table(featureID = "r:1", type = "camp", status = "recovered",
+                                 yearOn = 2000L, yearOff = 2010L, origin = "observed",
+                                 source = "test", sourceID = "1")
+  x <- addFeatures(newFeatures(), attr, {
+    g <- terra::vect(rcSq(0), crs = "ESRI:102002"); g$featureID <- "r:1"; g })
+  expect_silent(validateFeatures(x))
+  legacy <- x
+  legacy$attr <- data.table::copy(x$attr)[, corrected := NULL]
+  expect_identical(queryFeatures(legacy)$attr, x$attr)
+  expect_identical(validateFeatures(legacy, upgrade = TRUE)$attr, x$attr)
 })

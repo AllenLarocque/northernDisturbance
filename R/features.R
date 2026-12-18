@@ -27,8 +27,8 @@ geomSets <- c(lines = "lines", polygons = "polygons", points = "points")
 #' adapters that do not record it).
 #'
 #' `corrected` names the fields of the feature that a correction of its source
-#' record changed (see [applyRecordCorrections()]), `"|"`-separated, such as
-#' `"type"`; `NA` for an uncorrected feature. `sourceType` keeps the source's
+#' record set (see [recordCorrections]), `"|"`-separated, such as `"type"`;
+#' `NA` for an uncorrected feature. `sourceType` keeps the source's
 #' own label, so the two together show what was corrected.
 #'
 #' @return A named character vector: column name to R class.
@@ -92,7 +92,9 @@ seasonLevels <- function() {
 # * status `removed` with a `yearOff` after `yearOn` (or with no `yearOn`):
 #   written by the old setStatus(), which overwrote the status, so the feature
 #   would read removed in the years before its removal.
-# Then: an empty transitions table is added, `recovery` is dropped and a
+# Those checks run only for the older lifecycle representation (no
+# transitions, a recovery column, or no yearBasis); an object that only lacks
+# `corrected` gets it as NA. Then: an empty transitions table is added, `recovery` is dropped and a
 # missing added column becomes NA. Cheap for a current object (no copy).
 upgradeFeatures <- function(x) {
   stopifnot(inherits(x, "disturbanceFeatures"))
@@ -106,7 +108,11 @@ upgradeFeatures <- function(x) {
       !setequal(setdiff(have, c("recovery", addedColumns)), setdiff(cols, addedColumns))) {
     return(x)
   }
-  legacyRowStops(a)
+  # The old lifecycle checks only for the schemas before transitions and
+  # yearBasis; an object of that schema that lacks `corrected` only gets it.
+  if (is.null(x$transitions) || "recovery" %in% have || !"yearBasis" %in% have) {
+    legacyRowStops(a)
+  }
   if (is.null(x$transitions)) x$transitions <- emptyTransitions()
   if (identical(have, cols)) return(x)
   a <- data.table::copy(a)

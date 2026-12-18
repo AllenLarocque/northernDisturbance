@@ -456,7 +456,7 @@ test_that("swapping the shipped fire adapters and kinds is rejected", {
     sourceKey = "other", url = NA_character_, geometry = "polygons", licence = NA_character_,
     jurisdiction = "NT", adapter = "adaptECCC:fire", coverageStart = NA_real_,
     coverageEnd = NA_real_, fireKind = "annual", inventory = NA_character_,
-    coverageGroup = NA_character_, checksum = NA_character_, accessed = NA_character_,
+    coverageGroup = NA_character_, checksum = NA_character_, accessed = NA_character_, recordNamespace = NA_character_,
     source = NA_character_, evidence = "test"))
   t[sourceKey == "ecccFire40", adapter := NA_character_]
   expect_error(validateRegistry("sources", t), "fireKind|shipped")

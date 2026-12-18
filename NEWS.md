@@ -325,16 +325,28 @@
   `adaptECCC()` reads them without an override.
 * Corrections of single source records are data: the new registry `recordCorrections`
   (`sourceKey`, `sourceID`, `field`, `value`, `source`, `evidence`) lists records that the
-  type mapping gets wrong. `runAdapters()` applies them to the merged features with the new
-  `applyRecordCorrections()`, before anything reads a type, and returns the table with the
-  number of features each row corrected. A correction applies to every feature of the
-  record, in every source that reads the same layer. `field` is `type` for now
-  (`correctionFields()`); a new field is one more branch. A type correction drops the
-  record's own zone override, so the zone comes from the new type's rule. An unknown
-  `sourceKey`, an unknown type, a change of metric group and a duplicate row stop the call,
-  naming the row; a record not in the build is a message.
-* The features get a column `corrected`, naming the fields corrected (`NA` if none); an
-  object without it is upgraded with `NA`. `runAdapters()` takes `types` for the check of
-  corrected types even when no adapter in use takes it.
+  type mapping gets wrong (see `?recordCorrections`). Every adapter applies them itself, once
+  a record's ID and mapped type are known and before any decision that depends on the type
+  (ILC label and code agreement, line widths, zone rules and priorities, which zone the source
+  supplies), so the adapters return corrected features whether called directly or through
+  `runAdapters()`. The adapters take `corrections` (`NULL`: the shipped registry) and `types`.
+  `runAdapters()` passes `corrections` on and returns the table with `nFeatures` and `usage`
+  per row (`applied`, `recordNotFound`, `sourceNotInBuild`), with one message for the unused
+  rows.
+* A row applies to every feature of its record: its `sourceID` in the sources of one
+  **record namespace**, a new column `recordNamespace` of the sources registry (empty: the
+  source's own key). `ilcLinesAfterECCC` and `ilcAreasAfterECCC` hold the records of
+  `ilcLines` and `ilcAreas`, with the same UID. Within one layer an adapter gives an ID one
+  feature.
+* `field` is `type` for now (`correctionFields()`); a field and its checks are one handler.
+  Where a correction changes the type, the zone the source record supplies for the old type
+  is not used; a row that confirms the type keeps it. Two rows for one record and field,
+  an unknown `sourceKey` in a table given by the caller, an unknown type and a change of
+  metric group stop the call, naming the rows. A shipped row whose source is not in the
+  build's sources registry is unused, not an error.
+* The features get a column `corrected`, naming the fields a correction set (`NA` if none).
+  An object without it is upgraded with `NA`, without the checks of the older lifecycle
+  schema. **Features built before this version carry no correction: build them again from
+  their layers.**
 * First correction: ILC area 1002082, the Tundra Gold Mine site, is `mineClosed`, not
   `remediation` (CLDF App. B puts past mine sites under remediation in MINE_PAST).

@@ -1,17 +1,4 @@
-#' Fields a record correction can change
-#'
-#' The values allowed in the `field` column of the `recordCorrections`
-#' registry, and in the `corrected` column of the features (see
-#' [featureColumns()]). Each has one branch in [applyRecordCorrections()].
-#'
-#' @return A character vector. `type`: the feature's type becomes `value`, a
-#'   type of the disturbanceTypes registry.
-#' @export
-correctionFields <- function() {
-  c("type")
-}
-
-#' Apply corrections of single source records
+#' Corrections of single source records
 #'
 #' Some source records are known to be wrong in a way the type mapping cannot
 #' see, such as a remediation area that is a past mine site. The
@@ -19,127 +6,195 @@ correctionFields <- function() {
 #' `sourceKey` (a key of the sources registry), `sourceID` (the record's ID as
 #' the adapter stores it in the feature's `sourceID`), `field` (one of
 #' [correctionFields()]) and the new `value`, with `source` and `evidence`.
-#' [runAdapters()] calls this function once, on the merged output of all
-#' adapters, before anything reads the features' types.
 #'
-#' A correction applies to every feature of the record: every feature whose
-#' `sourceID` is the row's and whose `source` is the row's `sourceKey`, or
-#' another source key with the same `url` in `sources` (the same layer read by
-#' another adapter, such as `ilcAreas` and `ilcAreasAfterECCC`). As a baseline
-#' value it holds in every year of the feature.
+#' **Where they apply.** Every adapter ([adaptCLDFFootprint()], [adaptILC()],
+#' [adaptILCAfterECCC()], [adaptECCC()], [adaptECCCFireHistory()]) applies them
+#' itself, once the record's ID and its mapped type are known and before any
+#' decision that depends on the type: the ILC label and code agreement, line
+#' widths, the zone rule and priority, and which zone the source supplies. So
+#' the features an adapter returns are corrected, whether it is called
+#' directly or through [runAdapters()]. Features saved before corrections
+#' existed are not: build them again from their layers.
 #'
-#' `type`: the feature's `type` becomes `value`; `sourceType` keeps the
-#' source's label. The feature's zone overrides (from its source record, for
-#' the old type) are dropped, so its zone comes from the rule of its new type.
-#' A type correction may not move a feature between metric groups (human and
-#' fire).
+#' **Which features.** A row applies to every feature whose `sourceID` is the
+#' row's and whose source is in the row's **record namespace**. A source's
+#' namespace is its `recordNamespace` in the sources registry, or its own key
+#' if that is empty; a namespace is declared only for a source that holds the
+#' records of another with the same ID field (`ilcAreasAfterECCC` holds those
+#' of `ilcAreas`). These are the versions of one record: the features of that
+#' ID in the sources of one namespace, each with its own `featureID`. Within one
+#' layer, an adapter gives each ID one feature (a repeated ID stops it as a
+#' duplicate `featureID`). As a baseline value, a correction holds in every
+#' year of the feature.
 #'
-#' Each corrected feature names the fields corrected in its `corrected` column.
+#' **Fields.** `type`: the feature's `type` becomes `value`, a type of the
+#' disturbanceTypes registry of the same metric group (human or fire);
+#' `sourceType` keeps the source's label. Where the type changes, the zone the
+#' source record supplies for its old type is not used: the zone comes from the
+#' new type's rule. Where it does not change, the record keeps its zone. A
+#' corrected feature names the fields set in its `corrected` column (see
+#' [featureColumns()]), whether or not the value changed.
 #'
-#' @param features A `disturbanceFeatures` object.
-#' @param overrides A zone-override table (see [validateOverrides()]).
-#' @param corrections A recordCorrections registry (see [registry()]).
-#' @param sources The sources registry the `sourceKey`s are checked against.
-#' @param types The disturbanceTypes registry the new types are checked
-#'   against.
-#' @return A list of `features` and `overrides` (validated again when a
-#'   correction applied), and
-#'   `corrections`: the corrections table with a column `nFeatures`, the number
-#'   of features each row corrected. Stops, naming the rows, on an invalid
-#'   registry (see [validateRegistry()]: duplicate rows, unknown fields), an
-#'   unknown `sourceKey`, a type that is not in `types` or is of another
-#'   metric group than the feature's type, and a feature corrected in one
-#'   field by two rows. A correction whose record is not in `features` (a study
-#'   area may not contain it) is not an error: a message lists those rows, and
-#'   their `nFeatures` is 0.
+#' **Checks.** The registry is checked by [validateRegistry()] (duplicate rows,
+#' unknown fields, missing values). Then: two rows for one record and field in
+#' one namespace stop, also when the record is absent; a value the field's
+#' handler refuses stops. The shipped rows (`corrections = NULL`) name sources
+#' of the shipped sources registry; a shipped row whose source is not in the
+#' build's sources is unused. A table given by the caller must name sources of
+#' the build's sources registry: an unknown `sourceKey` stops. Messages name
+#' the rows (`sourceKey / sourceID / field`).
+#'
+#' @name recordCorrections
+NULL
+
+# The correction handlers, one per field: the one place a field is defined.
+# check(value, types): TRUE where a value is refused; refused: the message.
+# apply(attr, i, value, types, rows, fail): the attribute table with rows i set
+# to value; rows are the correction keys (for messages). It returns the table
+# and `changed`, TRUE where a value changed (one per row of attr).
+correctionHandlers <- list(
+  type = list(
+    check = function(value, types) !value %in% types$type,
+    refused = "value is not a disturbanceTypes type",
+    apply = function(attr, i, value, types, rows, fail) {
+      old <- attr$type[i]
+      group <- function(t) types$metricGroup[match(t, types$type)]
+      bad <- !is.na(group(old)) & group(old) != group(value)
+      if (any(bad)) {
+        fail("a type correction may not change the metricGroup of a feature: ",
+             idList(paste0(rows[bad], " = ", value[bad], " (", attr$featureID[i][bad],
+                           " is ", old[bad], ")")))
+      }
+      changed <- logical(nrow(attr))
+      changed[i] <- old != value
+      data.table::set(attr, i = i, j = "type", value = value)
+      list(attr = attr, changed = changed)
+    }
+  )
+)
+
+#' Fields a record correction can change
+#'
+#' The values allowed in the `field` column of the `recordCorrections`
+#' registry and in the `corrected` column of the features: the fields that
+#' have a correction handler (see [recordCorrections]). A new field is one new
+#' handler.
+#'
+#' @return A character vector. `type`: the feature's type becomes `value`.
 #' @export
-applyRecordCorrections <- function(features, overrides = emptyOverrides(),
-                                   corrections = registry("recordCorrections"),
-                                   sources = registry("sources"),
-                                   types = registry("disturbanceTypes")) {
-  stopifnot(inherits(features, "disturbanceFeatures"), is.data.frame(corrections),
-            is.data.frame(types))
-  fail <- function(...) stop("applyRecordCorrections: ", ..., call. = FALSE)
+correctionFields <- function() {
+  names(correctionHandlers)
+}
+
+# The record namespace of each source key: its recordNamespace, or itself.
+recordNamespaces <- function(keys, sources) {
+  ns <- sources$recordNamespace[match(keys, sources$sourceKey)]
+  ifelse(is.na(ns), keys, ns)
+}
+
+# The corrections table, checked, with each row's `namespace` and `key`.
+# NULL: the shipped registry, whose rows resolve against the shipped sources.
+# types NULL skips the value check.
+resolveCorrections <- function(corrections, sources, types, caller) {
+  fail <- function(...) stop(caller, ": recordCorrections: ", ..., call. = FALSE)
+  shipped <- is.null(corrections)
+  if (shipped) corrections <- registry("recordCorrections")
+  stopifnot(is.data.frame(corrections))
   validateRegistry("recordCorrections", corrections)
-  features <- upgradeFeatures(features)
   rc <- data.table::copy(data.table::as.data.table(corrections))
   key <- keyString(rc, registryKeys()$recordCorrections)
-
-  bad <- !rc$sourceKey %in% sources$sourceKey
-  if (any(bad)) fail("unknown sourceKey (not in the sources registry): ", idList(key[bad]))
-  if (any(rc$field == "type")) {
-    bad <- rc$field == "type" & !rc$value %in% types$type
-    if (any(bad)) {
-      fail("value is not a disturbanceTypes type: ",
-           idList(paste0(key[bad], " = ", rc$value[bad])))
+  defs <- if (shipped) registry("sources") else sources
+  bad <- !rc$sourceKey %in% defs$sourceKey
+  if (any(bad)) {
+    fail("unknown sourceKey (not in the ", if (shipped) "shipped " else "",
+         "sources registry): ", idList(key[bad]))
+  }
+  if (!is.null(types)) {
+    for (f in unique(rc$field)) {
+      on <- rc$field == f
+      bad <- correctionHandlers[[f]]$check(rc$value[on], types)
+      if (any(bad)) {
+        fail(correctionHandlers[[f]]$refused, ": ",
+             idList(paste0(key[on][bad], " = ", rc$value[on][bad])))
+      }
     }
   }
-
-  a <- features$attr
-  # The source keys of the layer of each row: those with the same url.
-  url <- sources$url[match(rc$sourceKey, sources$sourceKey)]
-  hits <- lapply(seq_len(nrow(rc)), function(i) {
-    keys <- if (is.na(url[i])) rc$sourceKey[i] else
-      sources$sourceKey[!is.na(sources$url) & sources$url == url[i]]
-    which(a$source %in% unique(c(rc$sourceKey[i], keys)) & a$sourceID %in% rc$sourceID[i])
-  })
-  data.table::set(rc, j = "nFeatures", value = lengths(hits))
-
-  rows <- rep(seq_len(nrow(rc)), lengths(hits))
-  hit <- unlist(hits)
-  twice <- duplicated(paste(hit, rc$field[rows])) |
-    duplicated(paste(hit, rc$field[rows]), fromLast = TRUE)
+  data.table::set(rc, j = "namespace", value = recordNamespaces(rc$sourceKey, defs))
+  data.table::set(rc, j = "key", value = key)
+  # Only the shipped rows whose source the build knows can apply.
+  data.table::set(rc, j = "inBuild", value = rc$sourceKey %in% sources$sourceKey)
+  id <- paste(rc$namespace, rc$sourceID, rc$field, sep = "\r")
+  twice <- id %in% id[duplicated(id)]
   if (any(twice)) {
-    fail("features corrected twice in one field: ",
-         idList(paste0(a$featureID[hit[twice]], " (", key[rows[twice]], ")")))
+    fail("two corrections of one record and field (one record namespace): ",
+         idList(key[twice]))
   }
+  rc
+}
 
-  type <- a$type
-  for (field in unique(rc$field[rows])) {
-    on <- rc$field[rows] == field
-    i <- hit[on]
-    r <- rows[on]
-    switch(field,
-      type = {
-        group <- function(t) types$metricGroup[match(t, types$type)]
-        bad <- group(type[i]) != group(rc$value[r])
-        if (any(bad, na.rm = TRUE)) {
-          fail("a type correction may not change the metricGroup of a feature: ",
-               idList(paste0(key[r][bad], " = ", rc$value[r][bad], " (", a$featureID[i][bad],
-                             " is ", type[i][bad], ")")))
-        }
-        type[i] <- rc$value[r]
-      },
-      fail("no branch for field ", field)
-    )
+# Applies the corrections to the attribute rows of an adapter (columns
+# featureID, type, source, sourceID at least). Returns the rows with
+# `corrected`, and `changed`: per field, TRUE where a value changed.
+correctRecords <- function(attr, corrections, sources, types, caller) {
+  fail <- function(...) stop(caller, ": recordCorrections: ", ..., call. = FALSE)
+  rc <- resolveCorrections(corrections, sources, types, caller)
+  rc <- rc[rc$inBuild]
+  attr <- data.table::copy(data.table::as.data.table(attr))
+  if (!"corrected" %in% names(attr)) data.table::set(attr, j = "corrected", value = NA_character_)
+  changed <- list()
+  if (!nrow(rc) || !nrow(attr)) return(list(attr = attr, changed = changed))
+  rec <- paste(recordNamespaces(attr$source, sources), attr$sourceID, sep = "\r")
+  for (f in correctionFields()) {
+    r <- rc[rc$field == f]
+    m <- match(rec, paste(r$namespace, r$sourceID, sep = "\r"))
+    i <- which(!is.na(m))
+    if (!length(i)) next
+    out <- correctionHandlers[[f]]$apply(attr, i, r$value[m[i]], types, r$key[m[i]], fail)
+    attr <- out$attr
+    changed[[f]] <- out$changed
+    prev <- attr$corrected[i]
+    data.table::set(attr, i = i, j = "corrected",
+                    value = ifelse(is.na(prev), f, paste(prev, f, sep = "|")))
+    # (i is not empty here, so ifelse() returns character.)
   }
+  done <- !is.na(attr$corrected)
+  if (any(done)) {
+    message(caller, ": ", sum(done), " records corrected (recordCorrections): ",
+            idList(attr$featureID[done]))
+  }
+  list(attr = attr, changed = changed)
+}
 
-  if (length(hit)) {
-    a <- data.table::copy(a)
-    data.table::set(a, j = "type", value = type)
-    fields <- tapply(rc$field[rows], hit, function(f) unique(f), simplify = FALSE)
-    at <- as.integer(names(fields))
-    old <- a$corrected[at]
-    data.table::set(a, i = at, j = "corrected", value = vapply(seq_along(at), function(k) {
-      prev <- if (is.na(old[k])) character(0) else strsplit(old[k], "|", fixed = TRUE)[[1]]
-      f <- unique(c(prev, fields[[k]]))
-      paste(correctionFields()[correctionFields() %in% f], collapse = "|")
-    }, ""))
-    features$attr <- a
-    retyped <- a$featureID[unique(hit[rc$field[rows] == "type"])]
-    dropped <- overrides$featureID %in% retyped
-    message("applyRecordCorrections: ", nrow(rc) - sum(rc$nFeatures == 0L),
-            " corrections applied to ", length(unique(hit)), " features",
-            if (any(dropped)) paste0("; zone overrides dropped for the retyped features ",
-                                     idList(overrides$featureID[dropped])))
-    overrides <- overrides[!dropped, , drop = FALSE]
-    features <- validateFeatures(features, types = types)
-    validateOverrides(overrides, features)
+# TRUE where the corrections changed a feature's type.
+typeChanged <- function(cr) cr$changed$type %||% logical(nrow(cr$attr))
+
+# The use of each correction row in a build: `nFeatures` (features of the
+# record that carry the field in `corrected`) and `usage` (applied,
+# recordNotFound: its source was searched, sourceNotInBuild: it was not).
+# Gives one message for the unused rows.
+correctionUsage <- function(features, corrections, sources, searched, caller) {
+  rc <- resolveCorrections(corrections, sources, types = NULL, caller)
+  a <- features$attr
+  rec <- paste(recordNamespaces(a$source, sources), a$sourceID, sep = "\r")
+  done <- a$corrected
+  done[is.na(done)] <- ""
+  fields <- strsplit(done, "|", fixed = TRUE)
+  n <- vapply(seq_len(nrow(rc)), function(k) {
+    on <- which(rec == paste(rc$namespace[k], rc$sourceID[k], sep = "\r"))
+    sum(vapply(fields[on], function(f) rc$field[k] %in% f, logical(1)))
+  }, integer(1))
+  inSearch <- rc$inBuild & rc$namespace %in% recordNamespaces(searched, sources)
+  usage <- ifelse(n > 0L, "applied", ifelse(inSearch, "recordNotFound", "sourceNotInBuild"))
+  out <- rc[, names(registryColumns("recordCorrections")), with = FALSE]
+  data.table::set(out, j = "nFeatures", value = n)
+  data.table::set(out, j = "usage", value = usage)
+  if (any(n == 0L)) {
+    part <- function(u, label) {
+      if (any(usage == u)) paste0(label, ": ", idList(rc$key[usage == u]))
+    }
+    message(caller, ": recordCorrections not used (", sum(n == 0L), "); ",
+            paste(c(part("recordNotFound", "record not found in the layers searched"),
+                    part("sourceNotInBuild", "source not in this build")), collapse = "; "))
   }
-  unused <- rc$nFeatures == 0L
-  if (any(unused)) {
-    message("applyRecordCorrections: ", sum(unused), " corrections whose record is not in ",
-            "the features (a study area may not contain it): ", idList(key[unused]))
-  }
-  list(features = features, overrides = overrides, corrections = rc)
+  out
 }
