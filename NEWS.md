@@ -323,3 +323,18 @@
   framework (evidence in `zoiRules.csv`).
 * The `Class` labels of the live ECCC layers are mapped (typeMaps family `eccc`), so
   `adaptECCC()` reads them without an override.
+* Corrections of single source records are data: the new registry `recordCorrections`
+  (`sourceKey`, `sourceID`, `field`, `value`, `source`, `evidence`) lists records that the
+  type mapping gets wrong. `runAdapters()` applies them to the merged features with the new
+  `applyRecordCorrections()`, before anything reads a type, and returns the table with the
+  number of features each row corrected. A correction applies to every feature of the
+  record, in every source that reads the same layer. `field` is `type` for now
+  (`correctionFields()`); a new field is one more branch. A type correction drops the
+  record's own zone override, so the zone comes from the new type's rule. An unknown
+  `sourceKey`, an unknown type, a change of metric group and a duplicate row stop the call,
+  naming the row; a record not in the build is a message.
+* The features get a column `corrected`, naming the fields corrected (`NA` if none); an
+  object without it is upgraded with `NA`. `runAdapters()` takes `types` for the check of
+  corrected types even when no adapter in use takes it.
+* First correction: ILC area 1002082, the Tundra Gold Mine site, is `mineClosed`, not
+  `remediation` (CLDF App. B puts past mine sites under remediation in MINE_PAST).

@@ -516,17 +516,27 @@ sourceAdapters <- function(sourceKeys, sources = registry("sources")) {
 #'
 #' Groups the layers by adapter function (see [sourceAdapters()]), calls
 #' each function once with its layers as the named arguments, and combines
-#' the results.
+#' the results. Then the corrections of single source records are applied
+#' to the combined features, before anything reads their types (see
+#' [applyRecordCorrections()]).
 #'
 #' @param layers A named list of `SpatVector`s, named by source key.
 #' @param sources A sources registry.
 #' @param ... Further named arguments for the adapters (such as `maps` or
 #'   `rules`). Each adapter gets those among its own arguments; a name no
-#'   adapter takes is an error.
+#'   adapter takes is an error, except `types`: the disturbanceTypes registry
+#'   the corrected types are checked against (the shipped one if not given),
+#'   also passed to the adapters that take it.
+#' @param corrections A recordCorrections registry (see [registry()]); the
+#'   shipped one by default. A table with no rows applies none. Give it by
+#'   name.
 #' @return A list of `features` (one `disturbanceFeatures` object) and
-#'   `overrides` (one `data.table`), both validated.
+#'   `overrides` (one `data.table`), both validated, and `corrections`, the
+#'   corrections table with the number of features each row corrected
+#'   (`nFeatures`; 0 for a record not in the layers).
 #' @export
-runAdapters <- function(layers, sources = registry("sources"), ...) {
+runAdapters <- function(layers, sources = registry("sources"), ...,
+                        corrections = registry("recordCorrections")) {
   dots <- list(...)
   if (length(dots) && (is.null(names(dots)) || any(!nzchar(names(dots))))) {
     stop("runAdapters: arguments in ... must be named", call. = FALSE)
@@ -539,7 +549,7 @@ runAdapters <- function(layers, sources = registry("sources"), ...) {
   overrides <- emptyOverrides()
   funs <- lapply(stats::setNames(nm = unique(a$fun)), getExportedValue,
                  ns = "northernDisturbance")
-  unused <- setdiff(names(dots), unlist(lapply(funs, function(f) names(formals(f)))))
+  unused <- setdiff(names(dots), c("types", unlist(lapply(funs, function(f) names(formals(f))))))
   if (length(unused)) {
     stop("runAdapters: no adapter takes the arguments: ", idList(unused), call. = FALSE)
   }
@@ -553,7 +563,10 @@ runAdapters <- function(layers, sources = registry("sources"), ...) {
     overrides <- rbind(overrides, out$overrides)
   }
   validateOverrides(overrides, features)
-  list(features = features, overrides = overrides)
+  # The one place corrections are applied: after every adapter, before any
+  # reader of the types (zones, rates, generator translation).
+  applyRecordCorrections(features, overrides, corrections, sources,
+                         types = dots$types %||% registry("disturbanceTypes"))
 }
 
 # "<function>:<argument>", both syntactic R names.

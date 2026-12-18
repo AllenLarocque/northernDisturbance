@@ -26,6 +26,11 @@ geomSets <- c(lines = "lines", polygons = "polygons", points = "points")
 #' vintage of a snapshot layer) or `NA` (simulated and scenario features, and
 #' adapters that do not record it).
 #'
+#' `corrected` names the fields of the feature that a correction of its source
+#' record changed (see [applyRecordCorrections()]), `"|"`-separated, such as
+#' `"type"`; `NA` for an uncorrected feature. `sourceType` keeps the source's
+#' own label, so the two together show what was corrected.
+#'
 #' @return A named character vector: column name to R class.
 #' @export
 featureColumns <- function() {
@@ -35,9 +40,13 @@ featureColumns <- function() {
     season = "character", widthM = "numeric", areaHa = "numeric",
     origin = "character", originModule = "character",
     source = "character", sourceID = "character", sourceDate = "character",
-    yearBasis = "character", jurisdiction = "character"
+    yearBasis = "character", jurisdiction = "character", corrected = "character"
   )
 }
+
+# Attribute columns added to the schema after its first version: an object
+# without them is upgraded with NA (see upgradeFeatures()).
+addedColumns <- c("yearBasis", "corrected")
 
 #' Transition table schema
 #'
@@ -76,7 +85,7 @@ seasonLevels <- function() {
 # Brings a feature object of an older schema to the current one, and returns
 # any other object unchanged (for validateFeatures() to judge). A legacy
 # object is one without a `transitions` component, with a `recovery` column or
-# without `yearBasis`. Before anything is changed, two kinds of legacy row stop
+# without a column of addedColumns. Before anything is changed, two kinds of legacy row stop
 # the call, naming the features (the caller rebuilds them from source):
 # * status `recovered` with a `yearOff`: written by the old ageFeatures(), so
 #   the yearOff is not an observed removal;
@@ -84,7 +93,7 @@ seasonLevels <- function() {
 #   written by the old setStatus(), which overwrote the status, so the feature
 #   would read removed in the years before its removal.
 # Then: an empty transitions table is added, `recovery` is dropped and a
-# missing `yearBasis` becomes NA. Cheap for a current object (no copy).
+# missing added column becomes NA. Cheap for a current object (no copy).
 upgradeFeatures <- function(x) {
   stopifnot(inherits(x, "disturbanceFeatures"))
   if (!is.list(x) || !"attr" %in% names(x)) return(x)
@@ -94,7 +103,7 @@ upgradeFeatures <- function(x) {
   have <- names(a)
   if (!is.null(x$transitions) && identical(have, cols)) return(x)
   if (anyDuplicated(have) ||
-      !setequal(setdiff(have, c("recovery", "yearBasis")), setdiff(cols, "yearBasis"))) {
+      !setequal(setdiff(have, c("recovery", addedColumns)), setdiff(cols, addedColumns))) {
     return(x)
   }
   legacyRowStops(a)
@@ -102,7 +111,7 @@ upgradeFeatures <- function(x) {
   if (identical(have, cols)) return(x)
   a <- data.table::copy(a)
   if ("recovery" %in% have) data.table::set(a, j = "recovery", value = NULL)
-  if (!"yearBasis" %in% names(a)) data.table::set(a, j = "yearBasis", value = NA_character_)
+  for (nm in setdiff(addedColumns, names(a))) data.table::set(a, j = nm, value = NA_character_)
   data.table::setcolorder(a, cols)
   x$attr <- a
   x
