@@ -355,3 +355,45 @@
   their layers.**
 * First correction: ILC area 1002082, the Tundra Gold Mine site, is `mineClosed`, not
   `remediation` (CLDF App. B puts past mine sites under remediation in MINE_PAST).
+* Threshold crossings across replicates:
+  * `tierOf(value, ladder)` exports the boundary rule: the tier of each value on the
+    thresholds of one framework, unit and metric, honouring `upperInclusive`. It and
+    `assignTier()` call the same internal helpers (ladder checks, then value placement);
+    `assignTier()` gives the same tiers and messages as before.
+  * `collectMetrics(dir, scenario, expected, units)` reads each replicate
+    `<dir>/<scenario>/r<k>/` (`manifest.csv`, `frameworkReport/frameworkMetrics.csv`,
+    `DONE`). `expected` is a function of the replicate returning its whole current
+    manifest. It must have the fields the scenario runner always writes (`row.scenario`,
+    `replicate`, `ndRef`, `formatVersion`, `runSeed`, `row.start`, `row.end`,
+    `row.reportInterval`; present as `NA` is not missing) and name the replicate.
+    * A status, and the call goes on: `failed` (not run; no `DONE`; `manifest.csv`
+      missing or malformed, a ragged record included; no `frameworkMetrics.csv`; refused
+      by a caller's `check`), `stale` (a manifest name in one and not the other, or a value
+      that differs), `complete`, or `unexpected` (a folder outside the expected
+      replicates). Only complete replicates contribute metrics.
+    * The call stops on an `expected` that is not such a function, and on a complete
+      replicate whose `frameworkMetrics.csv` is unreadable, has other columns, has a
+      record the reader discards or warns about, holds rows of another scenario or
+      replicate or a non-finite value, or does not fit the report grid.
+    * The report grid comes from the manifest and the reporting units, never from the
+      rows: the years of the schedule (`row.start`, `row.end`, `row.reportInterval`) or
+      `years`; the variants of `row.frameworks` with their effective metric
+      (`frameworkMethod()`, so a child variant inherits it); the reporting units of the
+      study area's unit sets that `frameworkUnits` lists per framework. As in the report
+      writer, a framework needs one unit; a unit set may give none. Required rows (`type`
+      `NA`) must fill it with one row each; contribution rows may be any subset of it,
+      unique on the full key with the `type`. With `fireTreatment` `none` the fire and
+      total percent rows are dropped and not required.
+  * `annualTiers()`, `tierCrossings()` and `tierOccupancy()` take the `collectMetrics()`
+    result, which carries the report's units, or a metrics table with `units` given:
+    the units decide a unit's unit set, so they are never optional.
+    `annualTiers()` tiers the metrics through `assignTier()` (its eligibility from
+    `frameworkUnits`, the thresholds registry as ladders) and stops where a tier the run
+    wrote differs. `tierCrossings()` returns the first year each replicate reaches each
+    tier (a jump crosses every tier between) together with that annual history;
+    `crossingSummary(crossings, years, status)` gives the share of the replicates at risk
+    that ever crossed (`NA`, never 0, when none is at risk) and the share at or above in
+    each year, and stops if the crossings and history disagree or `status` repeats a
+    replicate; `tierOccupancy()` gives the share in each tier per year. Tier orders are
+    the ladder's own numbers. These are shares of replicates, not probabilities.
+    `forecastCoverage` is optional (`NA` when not given) until the coverage table exists.

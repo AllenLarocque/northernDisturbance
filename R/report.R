@@ -326,37 +326,14 @@ assignTier <- function(dt, thresholds = registry("thresholds"),
            "; add them to the thresholds registry, or mark the metric untiered in frameworkUnits")
     }
     for (k in unique(fu)) {
-      th <- thresholds[thKey == k]
-      th <- th[order(th$tierOrder)]
-      if (anyDuplicated(th$tierOrder)) fail("duplicate tierOrder for ", k)
-      if (any(is.na(th$lower) | is.na(th$upper) | th$lower >= th$upper)) {
-        fail("thresholds need lower < upper (", k, ")")
-      }
-      n <- nrow(th)
-      if (n > 1L && any(th$lower[-1] != th$upper[-n])) {
-        fail("thresholds have a gap or overlap between tiers for ", k)
-      }
-      if (!is.infinite(th$upper[n]) || th$upper[n] < 0) {
-        fail("the last tier's upper must be Inf for ", k)
-      }
+      th <- checkLadder(thresholds[thKey == k], k, fail)
       rows <- plan[fu == k]
       bad <- setdiff(unique(out$units[rows]), th$units)
       if (length(bad) || data.table::uniqueN(th$units) != 1L) {
         fail("threshold units (", idList(unique(th$units)), ") do not match metric units (",
              idList(unique(out$units[rows])), ") for ", k)
       }
-      val <- out$value[rows]
-      if (any(val < th$lower[1])) {
-        fail("values below the lowest tier for ", k, ": ", idList(val[val < th$lower[1]]))
-      }
-      # First tier whose upper bound admits the value.
-      i <- vapply(val, function(v) {
-        which(v < th$upper | (th$upperInclusive & v == th$upper))[1]
-      }, integer(1))
-      if (anyNA(i)) {
-        fail("values with no tier for ", k, ": ", idList(val[is.na(i)]))
-      }
-      tier[rows] <- th$tier[i]
+      tier[rows] <- ladderTier(out$value[rows], th, k, fail)
     }
   }
   data.table::set(out, j = "tier", value = tier)
