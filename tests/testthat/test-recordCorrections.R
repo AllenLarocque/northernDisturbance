@@ -211,9 +211,23 @@ test_that("record namespaces, not urls, decide which features a row corrects", {
   expect_error(rcRun(layers, rbind(rcTable(sourceID = "Z9"),
                                    rcTable("ilcAreasAfterECCC", sourceID = "Z9"))),
                "one record and field.*ilcAreas / Z9 / type.*ilcAreasAfterECCC / Z9 / type")
-  # A namespace must be the key of a source that has no namespace of its own.
-  bad <- data.table::copy(src)[sourceKey == "ilcAreasAfterECCC", recordNamespace := "nowhere"]
-  expect_error(validateRegistry("sources", bad), "recordNamespace.*ilcAreasAfterECCC = nowhere")
+  # A namespace is a name: no source of that key is needed.
+  named <- data.table::copy(src)[sourceKey == "ilcAreasAfterECCC", recordNamespace := "ilcArea"]
+  expect_invisible(validateRegistry("sources", named))
+})
+
+test_that("a supplement-only catalog validates and builds; the shipped row applies by namespace", {
+  src <- registry("sources")
+  cat3 <- src[sourceKey %in% c("ecccHumanLines", "ecccHumanPolys", "ilcAreasAfterECCC")]
+  expect_invisible(validateRegistry("sources", cat3))
+  newer <- rcAreas(c("1002082", "B1"), on = 2024L)
+  out <- suppressMessages(runAdapters(list(ilcAreasAfterECCC = newer), sources = cat3))
+  expect_identical(out$features$attr$featureID, c("ilcAreasAfterECCC:1002082", "ilcAreasAfterECCC:B1"))
+  expect_identical(out$features$attr$type, c("mineClosed", "remediation"))
+  expect_identical(out$corrections$usage, "applied")
+  # Corrections off: the same build as before them.
+  off <- rcRun(list(ilcAreasAfterECCC = newer), sources = cat3)
+  expect_identical(off$features$attr$type, c("remediation", "remediation"))
 })
 
 test_that("a same-type correction keeps the record's own zone", {
@@ -288,10 +302,10 @@ test_that("unused corrections: one message telling absent records from absent so
     out <- runAdapters(list(ilcAreas = rcAreas(c("A1", "A2"))), corrections = rc))
   unused <- grep("not used", msgs, value = TRUE)
   expect_length(unused, 1L)
-  expect_match(unused, "record not found in the layers searched: ilcAreas / Z9 / type")
+  expect_match(unused, "no matching feature retained from the layers searched: ilcAreas / Z9 / type")
   expect_match(unused, "source not in this build: cldfFootprint / 7 / type")
   expect_identical(out$corrections$nFeatures, c(1L, 0L, 0L))
-  expect_identical(out$corrections$usage, c("applied", "recordNotFound", "sourceNotInBuild"))
+  expect_identical(out$corrections$usage, c("applied", "noFeatureRetained", "sourceNotInBuild"))
   expect_identical(out$features$attr$type, c("mineClosed", "remediation"))
   # All used: no such message.
   expect_no_message(runAdapters(list(ilcAreas = rcAreas("A1")), corrections = rcTable()),
@@ -337,4 +351,42 @@ test_that("an object of the transitions schema without corrected upgrades withou
   legacy$attr <- data.table::copy(x$attr)[, corrected := NULL]
   expect_identical(queryFeatures(legacy)$attr, x$attr)
   expect_identical(validateFeatures(legacy, upgrade = TRUE)$attr, x$attr)
+})
+
+test_that("a record the adapter read but did not keep counts as no feature retained", {
+  # The Historic version is left out of the supplement.
+  v <- rcAreas(c("A1", "B1"), on = c(2001L, 2024L), off = c(2023L, 2025L),
+               version = c("Historic", "Current"))
+  out <- rcRun(list(ilcAreasAfterECCC = v), rcTable())
+  expect_identical(out$corrections$nFeatures, 0L)
+  expect_identical(out$corrections$usage, "noFeatureRetained")
+})
+
+test_that("shipped rows outside the build's catalog are unused before their values are checked", {
+  # A type catalog without mineClosed and an ECCC-only source catalog.
+  types <- registry("disturbanceTypes")[type != "mineClosed"]
+  one <- registry("sources")[sourceKey == "ecccHumanLines"]
+  v <- terra::vect("LINESTRING (0 0, 1000 0)", crs = "ESRI:102002")
+  terra::values(v) <- data.frame(OBJECTID = 7L, Class = "Road", HDYR = "2020", Year_added = 2015L)
+  expect_message(out <- runAdapters(list(ecccHumanLines = v), sources = one, types = types),
+                 "source not in this build: ilcAreas / 1002082 / type")
+  expect_identical(out$corrections$usage, "sourceNotInBuild")
+  expect_identical(out$features$attr$type, "allSeasonRoad")
+})
+
+test_that("the corrections are checked in every build, also of empty layers and with types = NULL", {
+  goldRow <- rcTable(value = "goldMine")
+  # A zero-row ILC area layer: nothing to correct, the table is still checked.
+  expect_error(rcRun(list(ilcAreas = rcAreas("A1")[0]), goldRow),
+               "not a disturbanceTypes type.*ilcAreas / A1 / type = goldMine")
+  expect_error(suppressMessages(adaptILC(areas = rcAreas("A1")[0], corrections = goldRow)),
+               "not a disturbanceTypes type")
+  # An explicit types = NULL checks against the shipped types.
+  v <- terra::vect("LINESTRING (0 0, 1000 0)", crs = "ESRI:102002")
+  terra::values(v) <- data.frame(OBJECTID = 7L, Class = "Road", HDYR = "2020", Year_added = 2015L)
+  ecccGold <- rcTable("ecccHumanLines", "7", value = "goldMine")
+  expect_error(suppressMessages(adaptECCC(lines = v, types = NULL, corrections = ecccGold)),
+               "not a disturbanceTypes type.*ecccHumanLines / 7 / type = goldMine")
+  expect_error(rcRun(list(ecccHumanLines = v), ecccGold, types = NULL),
+               "not a disturbanceTypes type.*ecccHumanLines / 7 / type = goldMine")
 })

@@ -66,9 +66,10 @@ registryColumns <- function(name) {
     # checksum, accessed: for a source read once by a person, such as a plan
     # document (no adapter): the SHA-256 of the file read and the date it was
     # fetched (YYYY-MM-DD). Empty for the live layers.
-    # recordNamespace: the ID space of the source's records (see
-    # ?recordCorrections): the key of another source whose records it
-    # holds, with the same ID field; NA is the source's own key.
+    # recordNamespace: the name of the ID space of the source's records (see
+    # ?recordCorrections), shared by sources that hold the same records with
+    # the same ID field; NA is the source's own key. It is only a name: no
+    # source of that key need be in the table.
     sources = c(sourceKey = chr, url = chr, geometry = chr, licence = chr,
                 jurisdiction = chr, adapter = chr, coverageStart = num,
                 coverageEnd = num, fireKind = chr, inventory = chr,
@@ -279,7 +280,6 @@ keyString <- function(dt, keys) {
 #'   key value, a duplicate key, a row with neither `source` nor `evidence`
 #'   (an assumption must say so in `evidence`), for `sources`, an `adapter`
 #'   that is not `<function>:<argument>` or is used by two sources, a
-#'   `recordNamespace` that is not the key of a source without one, a
 #'   `checksum` that is not a 64-digit hexadecimal SHA-256 or an `accessed`
 #'   that is not a date written `YYYY-MM-DD` (both may be `NA`), for
 #'   `typeMaps`, a `defersToCodeClass` that is not a class of the shipped
@@ -340,15 +340,6 @@ validateRegistry <- function(name, dt, unitSets = NULL, .partial = FALSE) {
     bad <- !is.na(dt$adapter) & !grepl(adapterPattern, dt$adapter)
     if (any(bad)) {
       fail("adapter must be <function>:<argument> (both R names): ", idList(key[bad]))
-    }
-    if (!.partial) {
-      ns <- dt$recordNamespace
-      bad <- !is.na(ns) & (!ns %in% dt$sourceKey |
-                             !is.na(dt$recordNamespace[match(ns, dt$sourceKey)]))
-      if (any(bad)) {
-        fail("recordNamespace must be the key of a source with no recordNamespace of its own: ",
-             idList(paste0(key[bad], " = ", ns[bad])))
-      }
     }
     dup <- !is.na(dt$adapter) & duplicated(dt$adapter)
     if (any(dup)) {

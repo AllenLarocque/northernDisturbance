@@ -62,6 +62,7 @@ adaptCLDFFootprint <- function(v, maps = registry("typeMaps"),
                                types = registry("disturbanceTypes"),
                                corrections = NULL) {
   key <- "cldfFootprint"
+  corrections <- resolveCorrections(corrections, sources, types, "adaptCLDFFootprint")
   v <- checkLayer(v, "polygons", c("OBJECTID", "T1_FCODE", "T1_SEASON", "T1_ZOI"),
                   "adaptCLDFFootprint")
   d <- terra::values(v)
@@ -202,6 +203,7 @@ ilcAdapt <- function(lines, areas, maps, sources, types, rules, corrections, key
   if (is.null(lines) && is.null(areas)) {
     stop("adaptILC: give at least one of lines and areas", call. = FALSE)
   }
+  corrections <- resolveCorrections(corrections, sources, types, "adaptILC")
   if (!is.null(lines)) {
     lines <- checkLayer(lines, "lines", c("UID", "DisturbanceType", "FCODE", "ZOI",
                                           "Priority", "LinearWidth_m", "YearOnLandscape",
@@ -273,10 +275,14 @@ ilcAdapt <- function(lines, areas, maps, sources, types, rules, corrections, key
 #' The ECCC human disturbance (inventory `ecccHuman2020`) shows one year. This
 #' adapter makes the inventory `ilcAfterECCC`, the Inventory of Landscape
 #' Change records to count on top of it: those that are `Current` and have a
-#' `YearOnLandscape` after ECCC's year. Both layers are adapted whole with
-#' [adaptILC()] first, so all its checks apply. The features then carry the
-#' sources `ilcLinesAfterECCC` and `ilcAreasAfterECCC`, also in their
-#' `featureID`, so results tell them from ECCC's and from the whole ILC's.
+#' `YearOnLandscape` after ECCC's year. Both layers go through the code of
+#' [adaptILC()] whole, so all its checks apply, but under this inventory's own
+#' source keys from the start: the features carry the sources
+#' `ilcLinesAfterECCC` and `ilcAreasAfterECCC`, also in their `featureID`, so
+#' results tell them from ECCC's and from the whole ILC's, and corrections
+#' (see [recordCorrections]) resolve in these sources' record namespaces (in
+#' the shipped registry, those of `ilcLines` and `ilcAreas`). The filter below
+#' then keeps the newer records.
 #'
 #' The cut-off is the `coverageEnd` that the sources registry gives the
 #' `ecccHuman2020` sources; none, or two different ones, stops the call. The
@@ -387,6 +393,7 @@ adaptECCC <- function(lines = NULL, polys = NULL, fire = NULL,
   if (is.null(lines) && is.null(polys) && is.null(fire)) {
     stop(caller, ": give at least one of lines, polys and fire", call. = FALSE)
   }
+  corrections <- resolveCorrections(corrections, sources, types, caller)
   features <- newFeatures()
   human <- function(v, geom, key) {
     v <- checkLayer(v, geom, c(idField, "Class", "HDYR"), caller)
@@ -511,6 +518,7 @@ adaptECCCFireHistory <- function(fire, sources = registry("sources"),
                                  types = registry("disturbanceTypes"), corrections = NULL) {
   caller <- "adaptECCCFireHistory"
   key <- "ecccFireHistory"
+  corrections <- resolveCorrections(corrections, sources, types, caller)
   v <- checkLayer(fire, "polygons", c(idField, yearField), caller)
   d <- terra::values(v)
   if (!nrow(d)) return(list(features = newFeatures(), overrides = emptyOverrides()))
@@ -580,9 +588,10 @@ sourceAdapters <- function(sourceKeys, sources = registry("sources")) {
 #' @return A list of `features` (one `disturbanceFeatures` object) and
 #'   `overrides` (one `data.table`), both validated, and `corrections`: the
 #'   corrections table with `nFeatures`, the features of each row's record
-#'   that it corrected, and `usage`: `applied`, `recordNotFound` (a layer of
-#'   its record namespace was adapted, without the record) or
-#'   `sourceNotInBuild`. One message lists the unused rows.
+#'   that it corrected, and `usage`: `applied`, `noFeatureRetained` (a layer
+#'   of its record namespace was adapted, but no feature of the record came
+#'   out: the record was absent, or the adapter left it out, as the supplement
+#'   leaves out retired records) or `sourceNotInBuild`. One message lists the unused rows.
 #' @export
 runAdapters <- function(layers, sources = registry("sources"), ...,
                         corrections = NULL) {
@@ -594,6 +603,8 @@ runAdapters <- function(layers, sources = registry("sources"), ...,
     stop("runAdapters: layers must be a list named by sourceKey", call. = FALSE)
   }
   a <- sourceAdapters(names(layers), sources)
+  # Checked once for the build, also when every layer is empty.
+  corrections <- resolveCorrections(corrections, sources, dots$types, "runAdapters")
   features <- newFeatures()
   overrides <- emptyOverrides()
   funs <- lapply(stats::setNames(nm = unique(a$fun)), getExportedValue,

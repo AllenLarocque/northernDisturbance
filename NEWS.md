@@ -331,19 +331,21 @@
   supplies), so the adapters return corrected features whether called directly or through
   `runAdapters()`. The adapters take `corrections` (`NULL`: the shipped registry) and `types`.
   `runAdapters()` passes `corrections` on and returns the table with `nFeatures` and `usage`
-  per row (`applied`, `recordNotFound`, `sourceNotInBuild`), with one message for the unused
-  rows.
+  per row (`applied`, `noFeatureRetained`, `sourceNotInBuild`), with one message for the
+  unused rows. The table is checked at the start of every adapter call and build, also when
+  every layer is empty.
 * A row applies to every feature of its record: its `sourceID` in the sources of one
   **record namespace**, a new column `recordNamespace` of the sources registry (empty: the
-  source's own key). `ilcLinesAfterECCC` and `ilcAreasAfterECCC` hold the records of
-  `ilcLines` and `ilcAreas`, with the same UID. Within one layer an adapter gives an ID one
+  source's own key; only a name, so no source of that key need be in the catalog).
+  `ilcLinesAfterECCC` and `ilcAreasAfterECCC` hold the records of `ilcLines` and
+  `ilcAreas`, with the same UID. Within one layer an adapter gives an ID one
   feature.
 * `field` is `type` for now (`correctionFields()`); a field and its checks are one handler.
   Where a correction changes the type, the zone the source record supplies for the old type
   is not used; a row that confirms the type keeps it. Two rows for one record and field,
   an unknown `sourceKey` in a table given by the caller, an unknown type and a change of
   metric group stop the call, naming the rows. A shipped row whose source is not in the
-  build's sources registry is unused, not an error.
+  build's sources registry (no source of its namespace) is unused, and its value is not checked.
 * The features get a column `corrected`, naming the fields a correction set (`NA` if none).
   An object without it is upgraded with `NA`, without the checks of the older lifecycle
   schema. **Features built before this version carry no correction: build them again from

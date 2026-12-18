@@ -19,9 +19,9 @@
 #' **Which features.** A row applies to every feature whose `sourceID` is the
 #' row's and whose source is in the row's **record namespace**. A source's
 #' namespace is its `recordNamespace` in the sources registry, or its own key
-#' if that is empty; a namespace is declared only for a source that holds the
-#' records of another with the same ID field (`ilcAreasAfterECCC` holds those
-#' of `ilcAreas`). These are the versions of one record: the features of that
+#' if that is empty. A namespace is only a name, shared by the sources that hold
+#' the same records with the same ID field (`ilcAreasAfterECCC` is in namespace
+#' `ilcAreas`); no source of that key need be in the build. These are the versions of one record: the features of that
 #' ID in the sources of one namespace, each with its own `featureID`. Within one
 #' layer, an adapter gives each ID one feature (a repeated ID stops it as a
 #' duplicate `featureID`). As a baseline value, a correction holds in every
@@ -39,9 +39,12 @@
 #' unknown fields, missing values). Then: two rows for one record and field in
 #' one namespace stop, also when the record is absent; a value the field's
 #' handler refuses stops. The shipped rows (`corrections = NULL`) name sources
-#' of the shipped sources registry; a shipped row whose source is not in the
-#' build's sources is unused. A table given by the caller must name sources of
-#' the build's sources registry: an unknown `sourceKey` stops. Messages name
+#' of the shipped sources registry; a shipped row whose namespace has no source
+#' in the build's sources is unused, and its value is not checked. A table
+#' given by the caller must name sources of the build's sources registry (an
+#' unknown `sourceKey` stops), and all its values are checked. The table is
+#' checked at the start of every adapter call and build, also when every layer
+#' is empty; `types = NULL` checks against the shipped disturbanceTypes. Messages name
 #' the rows (`sourceKey / sourceID / field`).
 #'
 #' @name recordCorrections
@@ -92,11 +95,17 @@ recordNamespaces <- function(keys, sources) {
   ifelse(is.na(ns), keys, ns)
 }
 
-# The corrections table, checked, with each row's `namespace` and `key`.
-# NULL: the shipped registry, whose rows resolve against the shipped sources.
-# types NULL skips the value check.
+# The corrections table, checked, with each row's `namespace`, `key` and
+# `inBuild`. NULL: the shipped registry, whose rows resolve against the shipped
+# sources; a shipped row is in the build when a source of the build's catalog
+# is in its namespace, and only those rows have their values checked. Rows given
+# by the caller must name sources of the catalog and are all checked. types
+# NULL: the shipped disturbanceTypes registry. A table already resolved (by
+# runAdapters(), for its adapters) is returned as it is.
 resolveCorrections <- function(corrections, sources, types, caller) {
+  if (isTRUE(attr(corrections, "resolvedCorrections"))) return(corrections)
   fail <- function(...) stop(caller, ": recordCorrections: ", ..., call. = FALSE)
+  types <- types %||% registry("disturbanceTypes")
   shipped <- is.null(corrections)
   if (shipped) corrections <- registry("recordCorrections")
   stopifnot(is.data.frame(corrections))
@@ -109,26 +118,27 @@ resolveCorrections <- function(corrections, sources, types, caller) {
     fail("unknown sourceKey (not in the ", if (shipped) "shipped " else "",
          "sources registry): ", idList(key[bad]))
   }
-  if (!is.null(types)) {
-    for (f in unique(rc$field)) {
-      on <- rc$field == f
-      bad <- correctionHandlers[[f]]$check(rc$value[on], types)
-      if (any(bad)) {
-        fail(correctionHandlers[[f]]$refused, ": ",
-             idList(paste0(key[on][bad], " = ", rc$value[on][bad])))
-      }
+  ns <- recordNamespaces(rc$sourceKey, defs)
+  inBuild <- if (shipped) ns %in% recordNamespaces(sources$sourceKey, sources) else
+    rep(TRUE, nrow(rc))
+  for (f in unique(rc$field[inBuild])) {
+    on <- inBuild & rc$field == f
+    bad <- correctionHandlers[[f]]$check(rc$value[on], types)
+    if (any(bad)) {
+      fail(correctionHandlers[[f]]$refused, ": ",
+           idList(paste0(key[on][bad], " = ", rc$value[on][bad])))
     }
   }
-  data.table::set(rc, j = "namespace", value = recordNamespaces(rc$sourceKey, defs))
+  data.table::set(rc, j = "namespace", value = ns)
   data.table::set(rc, j = "key", value = key)
-  # Only the shipped rows whose source the build knows can apply.
-  data.table::set(rc, j = "inBuild", value = rc$sourceKey %in% sources$sourceKey)
+  data.table::set(rc, j = "inBuild", value = inBuild)
   id <- paste(rc$namespace, rc$sourceID, rc$field, sep = "\r")
   twice <- id %in% id[duplicated(id)]
   if (any(twice)) {
     fail("two corrections of one record and field (one record namespace): ",
          idList(key[twice]))
   }
+  data.table::setattr(rc, "resolvedCorrections", TRUE)
   rc
 }
 
@@ -137,6 +147,7 @@ resolveCorrections <- function(corrections, sources, types, caller) {
 # `corrected`, and `changed`: per field, TRUE where a value changed.
 correctRecords <- function(attr, corrections, sources, types, caller) {
   fail <- function(...) stop(caller, ": recordCorrections: ", ..., call. = FALSE)
+  types <- types %||% registry("disturbanceTypes")
   rc <- resolveCorrections(corrections, sources, types, caller)
   rc <- rc[rc$inBuild]
   attr <- data.table::copy(data.table::as.data.table(attr))
@@ -169,11 +180,12 @@ correctRecords <- function(attr, corrections, sources, types, caller) {
 typeChanged <- function(cr) cr$changed$type %||% logical(nrow(cr$attr))
 
 # The use of each correction row in a build: `nFeatures` (features of the
-# record that carry the field in `corrected`) and `usage` (applied,
-# recordNotFound: its source was searched, sourceNotInBuild: it was not).
-# Gives one message for the unused rows.
-correctionUsage <- function(features, corrections, sources, searched, caller) {
-  rc <- resolveCorrections(corrections, sources, types = NULL, caller)
+# record that carry the field in `corrected`) and `usage` (applied;
+# noFeatureRetained: a layer of its namespace was adapted, but no feature of the
+# record came out of it, because the record was absent or the adapter left it
+# out; sourceNotInBuild: no layer of its namespace was adapted). Gives one
+# message for the unused rows. `rc`: from resolveCorrections().
+correctionUsage <- function(features, rc, sources, searched, caller) {
   a <- features$attr
   rec <- paste(recordNamespaces(a$source, sources), a$sourceID, sep = "\r")
   done <- a$corrected
@@ -184,7 +196,7 @@ correctionUsage <- function(features, corrections, sources, searched, caller) {
     sum(vapply(fields[on], function(f) rc$field[k] %in% f, logical(1)))
   }, integer(1))
   inSearch <- rc$inBuild & rc$namespace %in% recordNamespaces(searched, sources)
-  usage <- ifelse(n > 0L, "applied", ifelse(inSearch, "recordNotFound", "sourceNotInBuild"))
+  usage <- ifelse(n > 0L, "applied", ifelse(inSearch, "noFeatureRetained", "sourceNotInBuild"))
   out <- rc[, names(registryColumns("recordCorrections")), with = FALSE]
   data.table::set(out, j = "nFeatures", value = n)
   data.table::set(out, j = "usage", value = usage)
@@ -193,7 +205,7 @@ correctionUsage <- function(features, corrections, sources, searched, caller) {
       if (any(usage == u)) paste0(label, ": ", idList(rc$key[usage == u]))
     }
     message(caller, ": recordCorrections not used (", sum(n == 0L), "); ",
-            paste(c(part("recordNotFound", "record not found in the layers searched"),
+            paste(c(part("noFeatureRetained", "no matching feature retained from the layers searched"),
                     part("sourceNotInBuild", "source not in this build")), collapse = "; "))
   }
   out
