@@ -3,11 +3,19 @@
 fireMetrics <- c("fireDisturbedPct", "totalDisturbedPct")
 
 # The required (type NA) metrics of a framework variant, by the variant's
-# `metric` in the frameworks registry. A new metric family is a new entry.
+# effective `metric` (frameworkMethod()). A new metric family is a new entry.
 requiredMetrics <- list(
   areaUnionKm2 = "totalDisturbanceKm2",
   percentDisturbed = c("humanDisturbedPct", "fireDisturbedPct", "totalDisturbedPct")
 )
+# The contribution metrics (rows with a type) a metric family may have.
+contributionMetrics <- list(
+  areaUnionKm2 = "typeContributionKm2",
+  percentDisturbed = character()
+)
+
+# Manifest fields that name a replicate; the expected manifest must carry them.
+identityFields <- c("row.scenario", "replicate", "ndRef")
 
 # Keys of the crossing and summary tables.
 replicateKey <- c("scenario", "replicate", "framework", "variant", "unit", "metric")
@@ -21,57 +29,70 @@ summaryKey <- c("scenario", "framework", "variant", "unit", "metric")
 #' file written when the replicate finished. Only complete replicates
 #' contribute metrics.
 #'
-#' A replicate's status is, in this order of checks:
+#' **Status.** Each expected replicate gets one status, in this order of
+#' checks, and the call goes on:
 #' * `failed`: its folder is missing ("not run"), it has no `DONE`, its
-#'   manifest is missing or malformed, it has no `frameworkMetrics.csv`, or
-#'   `check` refused it;
-#' * `stale`: its manifest differs from `expected` (the reason names the
-#'   fields that differ);
+#'   `manifest.csv` is missing or malformed (columns other than `name`,
+#'   `value`; a record of another number of fields; an empty or duplicate
+#'   name), it has no `frameworkMetrics.csv`, or `check` refused it;
+#' * `stale`: its manifest differs from `expected(k)`: a name in one and not
+#'   the other, or a value that differs (`NA` compares as the text `"NA"`, as
+#'   in the scenario runner). The reason names the fields;
 #' * `complete`: otherwise;
-#' * `unexpected`: a `r<k>` folder whose `k` is not in `replicates`; it is
-#'   not read.
+#' * `unexpected`: a `r<k>` folder whose `k` is not in `replicates`; it is not
+#'   read.
 #'
-#' `expected` is compared field by field: every field it names must be in the
-#' manifest with the same value (`NA` compares as the text `"NA"`); fields it
-#' does not name are not compared. Give the fields that must match the
-#' current scenario row and pins (for example `row.*`, `ndRef`,
-#' `formatVersion`), or a function of the replicate number that returns that
-#' replicate's whole expected manifest. The files the manifest records
-#' digests of (saved inputs, prepared inputs) are not checked here: pass the
-#' caller's own completion check as `check`.
+#' **Stops.** The call stops, with no result, on a defect of the inputs or of
+#' a complete replicate's metrics:
+#' * `expected` is not a function, or `expected(k)` does not name the
+#'   replicate (`row.scenario` is `scenario`, `replicate` is `k`, `ndRef` is
+#'   set);
+#' * `frameworkMetrics.csv` is unreadable, has other columns, or has a record
+#'   the reader would discard or warn about;
+#' * a row of another scenario or replicate, or a value that is not finite;
+#' * the required rows (`type` `NA`) are not the report grid with exactly one
+#'   row each: years x framework/variant x unit x metric (see below);
+#' * a contribution row (a `type` set) outside that grid (year, framework
+#'   variant, unit; a metric its framework does not have), or two of them on
+#'   one year x framework/variant x unit x metric x `type`. Contributions are
+#'   sparse: any subset of the grid is valid.
 #'
-#' The metrics of complete replicates are checked, and the call stops on a
-#' defect:
-#' * every row is of `scenario` and of the replicate of its folder, with a
-#'   finite `value`;
-#' * required rows (`type` `NA`) form the complete grid year x unit x
-#'   framework/variant x metric, with exactly one row each. The years are
-#'   those of any complete replicate; the framework variants and their units
-#'   those of any complete replicate; the metrics come from the variant's
-#'   `metric` in `frameworks`: `totalDisturbanceKm2` for `areaUnionKm2`, and
-#'   `humanDisturbedPct`, `fireDisturbedPct` and `totalDisturbedPct` for
-#'   `percentDisturbed`;
-#' * with `fireTreatment` `none` in a replicate's manifest, its
-#'   `fireDisturbedPct` and `totalDisturbedPct` rows are dropped (the total
-#'   would be the human part alone) and not required;
-#' * contribution rows (`typeContributionKm2`, `type` set) are sparse: any
-#'   subset is valid, but each is unique on year x framework/variant x unit x
-#'   metric x `type`. A row with a `type` is a contribution row and the other
-#'   way round.
+#' **The report grid** comes from the expected manifest and the reporting
+#' units, never from the rows under test:
+#' * years: `years`, or else `row.start` to `row.end` every
+#'   `row.reportInterval` years (only `row.start` when it is empty), as the
+#'   frameworkReport module reports;
+#' * framework variants: `row.frameworks` (`framework/variant` pairs,
+#'   `|`-separated); the metrics of each come from its effective `metric`
+#'   ([frameworkMethod()], so a child variant inherits it):
+#'   `totalDisturbanceKm2` for `areaUnionKm2`; `humanDisturbedPct`,
+#'   `fireDisturbedPct` and `totalDisturbedPct` for `percentDisturbed`. With
+#'   `fireTreatment` `none` in a replicate's manifest, its fire and total
+#'   percent rows are dropped (the total would be the human part alone) and
+#'   not required;
+#' * units: for each framework, the unit sets of the study area
+#'   (`row.studyArea` in `studyAreas`) that `frameworkUnits` lists for it,
+#'   and the rows of `units` in those sets whose `framework` field names it.
+#'   Each such unit set must have a unit in `units`.
 #'
 #' @param dir The folder that holds the scenario folders (e.g. `outputs`).
 #' @param scenario A single scenario name.
-#' @param expected The expected manifest: a named character vector, a
-#'   `data.frame` with columns `name` and `value`, or a function of the
-#'   replicate number (an integer) returning one of those.
+#' @param expected A function of the replicate number (an integer) returning
+#'   that replicate's whole current manifest: a named character vector, or a
+#'   `data.frame` with columns `name` and `value`.
+#' @param units The reporting units: a `data.frame` (or `SpatVector`) with
+#'   columns `unitSet`, `unit` and `framework` (frameworks `|`-separated), as
+#'   the northStudyArea module gives them.
+#' @param years `NULL` (the default: from the manifest's schedule), or the
+#'   report years.
 #' @param replicates The expected replicate numbers. `NULL` (the default)
-#'   takes `1:n` from the `row.replicates` field of `expected` (of
-#'   `expected(1L)` for a function).
-#' @param frameworks A frameworks registry (see [registry()]), for each
-#'   variant's metric. Use the registry of the `ndRef` the replicates ran
-#'   with.
+#'   takes `1:n` from the `row.replicates` field of `expected(1L)`.
+#' @param frameworks,frameworkUnits,studyAreas,unitSets The registries (see
+#'   [registry()]) of the `ndRef` the replicates ran with, with the run's
+#'   overrides. `unitSets` `NULL` is the shipped one.
 #' @param check `NULL`, or a function `(dir, replicate)` returning `TRUE`, or
-#'   a single string saying why the replicate is not complete.
+#'   a single string saying why the replicate is not complete (for example the
+#'   runner's check of saved and prepared inputs).
 #' @return A list:
 #'   * `metrics`: a `data.table` with the frameworkMetrics columns, the rows
 #'     of the complete replicates;
@@ -79,10 +100,17 @@ summaryKey <- c("scenario", "framework", "variant", "unit", "metric")
 #'     the manifests of the complete replicates;
 #'   * `status`: a `data.table` (`scenario`, `replicate`, `expected`,
 #'     `status`, `reason`), one row per expected replicate and per
-#'     unexpected folder, by replicate.
+#'     unexpected folder, by replicate;
+#'   * `years`: the report years;
+#'   * `units`: the units of the grid, one row per framework and unit
+#'     (`unitSet`, `unit`, `framework`), as [assignTier()] and
+#'     [annualTiers()] take them.
 #' @export
-collectMetrics <- function(dir, scenario, expected, replicates = NULL,
-                           frameworks = registry("frameworks"), check = NULL) {
+collectMetrics <- function(dir, scenario, expected, units, years = NULL, replicates = NULL,
+                           frameworks = registry("frameworks"),
+                           frameworkUnits = registry("frameworkUnits"),
+                           studyAreas = registry("studyAreas"), unitSets = NULL,
+                           check = NULL) {
   fail <- function(...) stop("collectMetrics: ", ..., call. = FALSE)
   if (!is.character(dir) || length(dir) != 1L || is.na(dir) || !dir.exists(dir)) {
     fail("dir must be an existing folder")
@@ -90,15 +118,29 @@ collectMetrics <- function(dir, scenario, expected, replicates = NULL,
   if (!is.character(scenario) || length(scenario) != 1L || is.na(scenario) || !nzchar(scenario)) {
     fail("scenario must be a single name")
   }
+  if (!is.function(expected)) {
+    fail("expected must be a function of the replicate number returning its whole manifest")
+  }
   if (!is.null(check) && !is.function(check)) fail("check must be NULL or a function")
+  unitSets <- effectiveUnitSets(unitSets)
   validateRegistry("frameworks", frameworks)
+  validateRegistry("frameworkUnits", frameworkUnits, unitSets = unitSets)
+  validateRegistry("studyAreas", studyAreas, unitSets = unitSets)
   expectedFor <- function(k) {
-    asManifest(if (is.function(expected)) expected(k) else expected,
-               function(...) fail("expected: ", ...))
+    e <- asManifest(expected(k), function(...) fail("expected(", k, "): ", ...))
+    miss <- setdiff(identityFields, names(e))
+    if (length(miss)) fail("expected(", k, ") lacks ", idList(miss))
+    if (e[["row.scenario"]] != scenario) {
+      fail("expected(", k, ") has row.scenario ", e[["row.scenario"]], ", not ", scenario)
+    }
+    if (e[["replicate"]] != as.character(k)) {
+      fail("expected(", k, ") has replicate ", e[["replicate"]], ", not ", k)
+    }
+    if (e[["ndRef"]] %in% c("NA", "")) fail("expected(", k, ") has no ndRef")
+    e
   }
   if (is.null(replicates)) {
-    n <- expectedFor(1L)["row.replicates"]
-    n <- suppressWarnings(as.integer(n))
+    n <- suppressWarnings(as.integer(expectedFor(1L)["row.replicates"]))
     if (is.na(n) || n < 1L) fail("give replicates, or a row.replicates field in expected")
     replicates <- seq_len(n)
   }
@@ -107,19 +149,28 @@ collectMetrics <- function(dir, scenario, expected, replicates = NULL,
     fail("replicates must be unique whole numbers, 1 or more")
   }
   replicates <- as.integer(replicates)
+  # The grid: from the current scenario row (the first expected replicate's;
+  # a complete replicate's manifest equals its expected one).
+  e1 <- expectedFor(replicates[1])
+  if (is.null(years)) years <- scheduleYears(e1, fail)
+  if (!is.numeric(years) || !length(years) || anyNA(years) || any(years != round(years))) {
+    fail("years must be whole numbers")
+  }
+  years <- sort(unique(as.integer(years)))
+  scope <- reportScope(e1, units, frameworks, frameworkUnits, studyAreas, unitSets, fail)
+
   top <- file.path(dir, scenario)
   folders <- if (dir.exists(top)) list.files(top, pattern = "^r[0-9]+$") else character()
   folders <- folders[dir.exists(file.path(top, folders))]
-  found <- as.integer(sub("^r", "", folders))
-  ids <- sort(union(replicates, found))
+  ids <- sort(union(replicates, as.integer(sub("^r", "", folders))))
 
   status <- vector("list", length(ids))
   metrics <- list()
   manifests <- list()
-  fireNone <- logical()
   for (i in seq_along(ids)) {
     k <- ids[i]
     d <- file.path(top, paste0("r", k))
+    lab <- paste0("r", k)
     one <- function(s, reason = "") {
       data.table::data.table(scenario = scenario, replicate = k, expected = k %in% replicates,
                              status = s, reason = reason)
@@ -130,18 +181,15 @@ collectMetrics <- function(dir, scenario, expected, replicates = NULL,
     }
     if (!dir.exists(d)) { status[[i]] <- one("failed", "not run"); next }
     if (!file.exists(file.path(d, "DONE"))) { status[[i]] <- one("failed", "no DONE"); next }
-    saved <- tryCatch(readManifestFile(file.path(d, "manifest.csv")), error = conditionMessage)
-    if (is.character(saved) && is.null(names(saved))) {
-      status[[i]] <- one("failed", saved)
-      next
-    }
+    saved <- tryCatch(readManifestFile(file.path(d, "manifest.csv")),
+                      error = function(e) structure(conditionMessage(e), class = "bad"))
+    if (inherits(saved, "bad")) { status[[i]] <- one("failed", unclass(saved)); next }
     want <- expectedFor(k)
-    present <- names(want) %in% names(saved)
-    differs <- !present
-    differs[present] <- saved[names(want)[present]] != want[present]
-    if (any(differs)) {
-      status[[i]] <- one("stale", paste0("manifest differs from the expected one: ",
-                                         idList(names(want)[differs])))
+    keys <- union(names(saved), names(want))
+    differs <- keys[!keys %in% names(saved) | !keys %in% names(want) |
+                      saved[keys] != want[keys]]
+    if (length(differs)) {
+      status[[i]] <- one("stale", paste0("manifest differs from the expected one: ", idList(differs)))
       next
     }
     f <- file.path(d, "frameworkReport", "frameworkMetrics.csv")
@@ -157,51 +205,143 @@ collectMetrics <- function(dir, scenario, expected, replicates = NULL,
       }
     }
     status[[i]] <- one("complete")
-    m <- readMetricsFile(f, paste0("r", k), fail)
-    lab <- paste0("r", k)
+    m <- readMetricsFile(f, lab, fail)
     if (any(m$scenario != scenario)) {
       fail(lab, " holds rows of scenario ", idList(setdiff(m$scenario, scenario)), ", not ", scenario)
     }
-    if (any(m$replicate != k)) {
-      fail("rows of replicate ", idList(setdiff(m$replicate, k)), " in ", lab)
-    }
+    if (any(m$replicate != k)) fail("rows of replicate ", idList(setdiff(m$replicate, k)), " in ", lab)
     if (any(!is.finite(m$value))) fail(lab, " has non-finite values (", sum(!is.finite(m$value)), " rows)")
-    isContrib <- !is.na(m$type)
-    bad <- isContrib != (m$metric == "typeContributionKm2")
-    if (any(bad)) {
-      fail(lab, ": a row with a type must be a typeContributionKm2 row and the other way round: ",
-           idList(paste(m$metric[bad], m$type[bad], sep = " / ")))
+    if (identical(unname(saved["fireTreatment"]), "none")) {
+      m <- m[!(is.na(m$type) & m$metric %in% fireMetrics)]
     }
-    none <- identical(unname(saved["fireTreatment"]), "none")
-    if (none) m <- m[!(is.na(m$type) & m$metric %in% fireMetrics)]
-    ck <- m[!is.na(m$type)]
-    dup <- duplicated(ck[, c("year", "framework", "variant", "unit", "metric", "type")])
-    if (any(dup)) {
-      fail("duplicate contribution rows in ", lab, ": ",
-           idList(paste(ck$year[dup], paste0(ck$framework[dup], "/", ck$variant[dup]),
-                        ck$unit[dup], ck$type[dup])))
-    }
+    checkGrid(m, lab, years, scope, none = identical(unname(saved["fireTreatment"]), "none"), fail)
     metrics[[lab]] <- m
     manifests[[lab]] <- data.table::data.table(scenario = scenario, replicate = k,
                                                name = names(saved), value = unname(saved))
-    fireNone[lab] <- none
   }
   status <- data.table::rbindlist(status)
-  if (!length(metrics)) {
-    empty <- emptyMetrics()
-    return(list(metrics = empty,
-                manifests = data.table::data.table(scenario = character(), replicate = integer(),
-                                                   name = character(), value = character()),
-                status = status))
+  gridUnits <- unique(scope[, c("unitSet", "unit", "framework")])
+  list(metrics = if (length(metrics)) data.table::rbindlist(metrics) else emptyMetrics(),
+       manifests = if (length(manifests)) data.table::rbindlist(manifests) else
+         data.table::data.table(scenario = character(), replicate = integer(),
+                                name = character(), value = character()),
+       status = status, years = years, units = gridUnits)
+}
+
+# The report years of a scenario row: start to end every reportInterval, or
+# start alone when reportInterval is empty (the frameworkReport schedule).
+scheduleYears <- function(e, fail) {
+  get <- function(n) {
+    v <- if (n %in% names(e)) e[[n]] else "NA"
+    if (v %in% c("NA", "")) NA_real_ else suppressWarnings(as.numeric(v))
   }
-  checkRequiredGrid(metrics, fireNone, frameworks, fail)
-  list(metrics = data.table::rbindlist(metrics),
-       manifests = data.table::rbindlist(manifests),
-       status = status)
+  start <- get("row.start")
+  end <- get("row.end")
+  int <- get("row.reportInterval")
+  if (is.na(start) || is.na(end) || start != round(start) || end < start) {
+    fail("expected needs whole row.start and row.end (end >= start), or give years")
+  }
+  if (is.na(int)) return(start)
+  if (int < 1 || int != round(int)) fail("row.reportInterval must be a whole number, 1 or more")
+  seq(start, end, by = int)
+}
+
+# The units of the report grid: one row per framework variant, unit set and
+# unit, with the variant's metric family.
+reportScope <- function(e, units, frameworks, frameworkUnits, studyAreas, unitSets, fail) {
+  for (n in c("row.frameworks", "row.studyArea")) {
+    if (!n %in% names(e) || e[[n]] %in% c("NA", "")) fail("expected needs ", n)
+  }
+  if (inherits(units, "SpatVector")) units <- terra::values(units)
+  if (!is.data.frame(units) || !all(c("unitSet", "unit", "framework") %in% names(units))) {
+    fail("units needs columns unitSet, unit and framework")
+  }
+  units <- expandUnits(units)
+  pairs <- strsplit(e[["row.frameworks"]], "|", fixed = TRUE)[[1]]
+  if (!all(grepl("^[^/|]+/[^/|]+$", pairs)) || anyDuplicated(pairs)) {
+    fail("row.frameworks must be distinct framework/variant pairs separated by |")
+  }
+  area <- studyAreas$unitSets[studyAreas$studyArea == e[["row.studyArea"]]]
+  if (length(area) != 1L) fail("study area ", e[["row.studyArea"]], " is not in studyAreas")
+  areaSets <- strsplit(area, "|", fixed = TRUE)[[1]]
+  data.table::rbindlist(lapply(pairs, function(p) {
+    fw <- sub("/.*$", "", p)
+    variant <- sub("^.*/", "", p)
+    family <- tryCatch(frameworkMethod(fw, variant, frameworks)$metric,
+                       error = function(err) fail("framework/variant ", p, ": ", conditionMessage(err)))
+    if (!family %in% names(requiredMetrics)) {
+      fail("no required metrics are defined for the framework metric ", family, " (", p, ")")
+    }
+    sets <- intersect(areaSets, frameworkUnits$unitSet[frameworkUnits$framework == fw])
+    if (!length(sets)) fail("no unit set of ", e[["row.studyArea"]], " is in frameworkUnits for ", fw)
+    data.table::rbindlist(lapply(sets, function(s) {
+      u <- unique(units$unit[units$framework == fw & units$unitSet == s])
+      if (!length(u)) fail("no reporting units of unit set ", s, " for ", fw, " in units")
+      data.table::data.table(framework = fw, variant = variant, family = family,
+                             unitSet = s, unit = u)
+    }))
+  }))
+}
+
+# Units with a "|"-separated framework field as one row per framework and
+# unit (blanks around entries ignored), as assignTier() joins them.
+expandUnits <- function(units) {
+  fw <- as.character(units$framework)
+  fw[is.na(fw)] <- ""
+  fw <- lapply(strsplit(fw, "|", fixed = TRUE), trimws)
+  n <- lengths(fw)
+  data.table::data.table(unitSet = rep(as.character(units$unitSet), n),
+                         unit = rep(as.character(units$unit), n), framework = unlist(fw))
+}
+
+# Stops unless the rows of one replicate (`lab`) are the report grid: the
+# required rows exactly, the contribution rows within it and unique.
+checkGrid <- function(m, lab, years, scope, none, fail) {
+  isContrib <- !is.na(m$type)
+  # paste() of zero-length columns with a constant gives one string: guard it.
+  key <- function(d) {
+    if (!nrow(d)) return(character())
+    paste(d$year, paste0(d$framework, "/", d$variant), d$unit, d$metric)
+  }
+  req <- m[!isContrib]
+  grid <- data.table::rbindlist(lapply(seq_len(nrow(scope)), function(i) {
+    ms <- requiredMetrics[[scope$family[i]]]
+    if (none) ms <- setdiff(ms, fireMetrics)
+    data.table::CJ(year = years, framework = scope$framework[i], variant = scope$variant[i],
+                   unit = scope$unit[i], metric = ms, sorted = FALSE)
+  }))
+  have <- key(req)
+  want <- key(grid)
+  extra <- setdiff(have, want)
+  if (length(extra)) fail("required rows not in the report grid, in ", lab, ": ", idList(extra))
+  missing <- setdiff(want, have)
+  if (length(missing)) {
+    fail("missing required rows: replicate ", sub("^r", "", lab), ": ", idList(missing))
+  }
+  dup <- unique(have[duplicated(have)])
+  if (length(dup)) fail("duplicate required rows: replicate ", sub("^r", "", lab), ": ", idList(dup))
+  ck <- m[isContrib]
+  if (!nrow(ck)) return(invisible(TRUE))
+  cgrid <- data.table::rbindlist(lapply(seq_len(nrow(scope)), function(i) {
+    ms <- contributionMetrics[[scope$family[i]]]
+    if (!length(ms)) return(NULL)
+    data.table::CJ(year = years, framework = scope$framework[i], variant = scope$variant[i],
+                   unit = scope$unit[i], metric = ms, sorted = FALSE)
+  }))
+  out <- !key(ck) %in% (if (is.null(cgrid) || !nrow(cgrid)) character() else key(cgrid))
+  if (any(out)) {
+    fail("contribution rows outside the report grid, in ", lab, ": ",
+         idList(paste(key(ck)[out], ck$type[out])))
+  }
+  dup <- duplicated(ck[, c("year", "framework", "variant", "unit", "metric", "type")])
+  if (any(dup)) {
+    fail("duplicate contribution rows in ", lab, ": ", idList(paste(key(ck)[dup], ck$type[dup])))
+  }
+  invisible(TRUE)
 }
 
 # A manifest given as a named character vector or a name/value table, as a
-# named character vector with NA as "NA" (as tools/scenarios.R compares them).
+# named character vector with NA as "NA" (as the scenario runner compares them).
 asManifest <- function(x, fail) {
   if (is.data.frame(x)) {
     if (!all(c("name", "value") %in% names(x))) fail("a table needs columns name and value")
@@ -219,20 +359,28 @@ asManifest <- function(x, fail) {
   x
 }
 
-# A replicate's manifest.csv as a named character vector, or a stop saying why
-# it is malformed.
+# A replicate's manifest.csv as a named character vector (NA as "NA"), or a
+# stop saying why it is malformed. Records, not lines, are counted: a quoted
+# field may hold a newline. Every record must have two fields, as the scenario
+# runner's check requires (read.csv() would take a third as row names).
 readManifestFile <- function(f) {
+  bad <- function(...) stop("manifest.csv malformed: ", ..., call. = FALSE)
   if (!file.exists(f) || dir.exists(f)) stop("no manifest.csv", call. = FALSE)
   m <- tryCatch(utils::read.csv(f, colClasses = "character", na.strings = "NA",
                                 strip.white = FALSE, encoding = "UTF-8", check.names = FALSE,
                                 stringsAsFactors = FALSE),
-                error = function(e) stop("manifest.csv malformed: ", conditionMessage(e), call. = FALSE),
-                warning = function(w) stop("manifest.csv malformed: ", conditionMessage(w), call. = FALSE))
-  if (!identical(names(m), c("name", "value"))) {
-    stop("manifest.csv malformed: columns are not name, value", call. = FALSE)
+                error = function(e) bad(conditionMessage(e)),
+                warning = function(w) bad(conditionMessage(w)))
+  if (!identical(names(m), c("name", "value"))) bad("columns are not name, value")
+  nf <- tryCatch(utils::count.fields(f, sep = ",", quote = "\"", blank.lines.skip = TRUE,
+                                     comment.char = ""),
+                 warning = function(w) NA, error = function(e) NA)
+  records <- nf[!is.na(nf)]
+  if (!length(records) || any(records != 2L) || length(records) != nrow(m) + 1L) {
+    bad(length(records) - 1L, " records of 2 fields expected as ", nrow(m), " read")
   }
   if (anyNA(m$name) || any(!nzchar(m$name)) || anyDuplicated(m$name)) {
-    stop("manifest.csv malformed: empty or duplicate names", call. = FALSE)
+    bad("empty or duplicate names")
   }
   v <- m$value
   v[is.na(v)] <- "NA"
@@ -247,16 +395,25 @@ emptyMetrics <- function() {
                          tier = character(), calibrated = logical())
 }
 
-# frameworkMetrics.csv with the frameworkMetrics column types.
+# frameworkMetrics.csv with the frameworkMetrics column types. Any warning of
+# the reader (a record it discards or cuts) stops the call. Warnings are
+# collected, not turned into errors inside fread(): an error raised there
+# leaves fread() unclean for the next call.
 readMetricsFile <- function(f, lab, fail) {
-  m <- tryCatch(data.table::fread(f, colClasses = "character", na.strings = "NA"),
-                error = function(e) fail(lab, ": frameworkMetrics.csv unreadable: ", conditionMessage(e)))
+  warned <- character()
+  m <- tryCatch(withCallingHandlers(
+    data.table::fread(f, colClasses = "character", na.strings = "NA", header = TRUE),
+    warning = function(w) {
+      warned <<- c(warned, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    }), error = function(e) fail(lab, ": frameworkMetrics.csv unreadable: ", conditionMessage(e)))
+  if (length(warned)) fail(lab, ": frameworkMetrics.csv: ", warned[1])
   if (!identical(names(m), metricsColumns)) {
     fail(lab, ": frameworkMetrics.csv columns must be, in order: ", paste(metricsColumns, collapse = ", "))
   }
   whole <- function(x, nm) {
     v <- suppressWarnings(as.numeric(x))
-    if (anyNA(v) || any(v != round(v))) fail(lab, ": ", nm, " must be whole numbers")
+    if (anyNA(v) || any(v != round(v))) fail(lab, ": frameworkMetrics.csv ", nm, " must be whole numbers")
     as.integer(v)
   }
   data.table::set(m, j = "replicate", value = whole(m$replicate, "replicate"))
@@ -266,107 +423,60 @@ readMetricsFile <- function(f, lab, fail) {
   m
 }
 
-# Stops unless the required rows of every complete replicate form the full
-# grid, one row each (see collectMetrics()).
-checkRequiredGrid <- function(metrics, fireNone, frameworks, fail) {
-  req <- lapply(metrics, function(m) m[is.na(m$type)])
-  all <- data.table::rbindlist(req)
-  years <- sort(unique(all$year))
-  fv <- unique(all[, c("framework", "variant")])
-  fwKey <- paste(frameworks$framework, frameworks$variant)
-  family <- frameworks$metric[match(paste(fv$framework, fv$variant), fwKey)]
-  if (anyNA(family)) {
-    fail("framework/variant not in the frameworks registry: ",
-         idList(paste(fv$framework, fv$variant, sep = " / ")[is.na(family)]))
-  }
-  unknown <- setdiff(family, names(requiredMetrics))
-  if (length(unknown)) fail("no required metrics are defined for the framework metric ", idList(unknown))
-  units <- unique(all[, c("framework", "variant", "unit")])
-  for (lab in names(req)) {
-    r <- req[[lab]]
-    grid <- data.table::rbindlist(lapply(seq_len(nrow(fv)), function(i) {
-      ms <- requiredMetrics[[family[i]]]
-      if (fireNone[[lab]]) ms <- setdiff(ms, fireMetrics)
-      u <- units$unit[units$framework == fv$framework[i] & units$variant == fv$variant[i]]
-      data.table::CJ(year = years, framework = fv$framework[i], variant = fv$variant[i],
-                     unit = u, metric = ms, sorted = FALSE)
-    }))
-    key <- function(d) paste(d$year, paste0(d$framework, "/", d$variant), d$unit, d$metric)
-    have <- key(r)
-    want <- key(grid)
-    extra <- setdiff(have, want)
-    if (length(extra)) fail("required rows of a metric not expected, in ", lab, ": ", idList(extra))
-    missing <- setdiff(want, have)
-    if (length(missing)) {
-      fail("missing required rows: replicate ", sub("^r", "", lab), ": ", idList(missing))
-    }
-    dup <- unique(have[duplicated(have)])
-    if (length(dup)) fail("duplicate required rows: replicate ", sub("^r", "", lab), ": ", idList(dup))
-  }
-  invisible(TRUE)
-}
-
 #' The tier of every tiered forecast value
 #'
-#' Tiers each required row (`type` `NA`) of `metrics` whose variant is in
-#' `variants` and whose framework, unit and metric have a ladder in
-#' `ladders`, with [tierOf()]: the same boundary evaluator as [assignTier()].
-#' The ladders come from the thresholds registry (with the overrides the run
-#' used), never from the metrics table: the `tier` already in `metrics` (as
-#' [assignTier()] wrote it) is only checked. The call stops if a row has a
-#' tier but no ladder, or a tier that differs from the ladder's (the ladders
-#' are not the run's), or if a key has two rows in one year.
+#' Tiers `metrics` with [assignTier()], so with its eligibility (the plan
+#' variant's required rows, on a unit set and unit that `frameworkUnits`
+#' marks `tiered`) and its boundaries (the helpers [tierOf()] uses too), with
+#' `ladders` as the thresholds. The ladders come from the thresholds registry
+#' (with the overrides the run used), never from the metrics table: the
+#' `tier` already in `metrics` is only checked, and the call stops where it
+#' is set and differs (the ladders are not the run's). Rows left untiered get
+#' no row here.
 #'
 #' @param metrics A frameworkMetrics table, usually `collectMetrics()$metrics`.
 #' @param ladders A thresholds registry (see [registry()]), from the `ndRef`
 #'   the replicates ran with, plus its overrides.
-#' @param variants The variants to tier. Thresholds are written for the
-#'   `plan` variant, as in [assignTier()].
+#' @param frameworks,frameworkUnits,unitSets As for [assignTier()].
+#' @param units `NULL`, or the reporting units, as for [assignTier()]
+#'   (`collectMetrics()$units`).
 #' @return A `data.table` with `scenario, replicate, framework, variant, unit,
-#'   metric, year, value, tier, tierOrder` (integer), ordered by those keys
-#'   and year.
+#'   metric, year, value, tier, tierOrder` (the ladder's own, numeric),
+#'   ordered by those keys and year.
 #' @export
-annualTiers <- function(metrics, ladders, variants = "plan") {
+annualTiers <- function(metrics, ladders, frameworks = registry("frameworks"),
+                        frameworkUnits = registry("frameworkUnits"), units = NULL,
+                        unitSets = NULL) {
   fail <- function(...) stop("annualTiers: ", ..., call. = FALSE)
   stopifnot(is.data.frame(metrics))
-  need <- c(replicateKey, "year", "type", "value", "tier")
-  if (!all(need %in% names(metrics))) fail("metrics needs columns ", paste(need, collapse = ", "))
-  validateRegistry("thresholds", ladders)
-  ladders <- data.table::as.data.table(ladders)
-  m <- data.table::as.data.table(metrics)
-  m <- m[is.na(m$type) & m$variant %in% variants]
-  out <- data.table::data.table(scenario = character(), replicate = integer(),
-                                framework = character(), variant = character(), unit = character(),
-                                metric = character(), year = integer(), value = numeric(),
-                                tier = character(), tierOrder = integer())
-  if (!nrow(m)) return(out)
-  fum <- paste(m$framework, m$unit, m$metric, sep = " / ")
-  thKey <- paste(ladders$framework, ladders$unit, ladders$metric, sep = " / ")
-  has <- fum %in% thKey
-  orphan <- !has & !is.na(m$tier)
-  if (any(orphan)) fail("no ladder for tiered rows: ", idList(fum[orphan]))
-  m <- m[has]
-  fum <- fum[has]
-  if (!nrow(m)) return(out)
-  dup <- duplicated(m[, c(replicateKey, "year"), with = FALSE])
-  if (any(dup)) fail("two rows for one key and year: ", idList(paste(fum[dup], m$year[dup])))
-  tier <- character(nrow(m))
-  ord <- integer(nrow(m))
-  for (k in unique(fum)) {
-    rows <- which(fum == k)
-    th <- ladders[thKey == k]
-    tier[rows] <- tierOf(m$value[rows], th)
-    ord[rows] <- as.integer(th$tierOrder[match(tier[rows], th$tier)])
+  if (!is.null(units)) {
+    if (inherits(units, "SpatVector")) units <- terra::values(units)
+    units <- unique(expandUnits(units))
   }
-  drift <- !is.na(m$tier) & m$tier != tier
+  ladders <- data.table::as.data.table(ladders)
+  tiered <- assignTier(metrics, thresholds = ladders, frameworks = frameworks,
+                       frameworkUnits = frameworkUnits, units = units, unitSets = unitSets)
+  saved <- data.table::as.data.table(metrics)$tier
+  drift <- !is.na(saved) & (is.na(tiered$tier) | saved != tiered$tier)
   if (any(drift)) {
     fail("the ladder's tier differs from the run's tier (are these the thresholds the run used?): ",
-         idList(paste0(fum[drift], " ", m$year[drift], ": ", tier[drift], " vs ", m$tier[drift])))
+         idList(paste0(tiered$framework[drift], " / ", tiered$unit[drift], " / ",
+                       tiered$metric[drift], " ", tiered$year[drift], ": ",
+                       tiered$tier[drift], " vs ", saved[drift])))
   }
-  out <- data.table::data.table(scenario = m$scenario, replicate = as.integer(m$replicate),
+  m <- tiered[!is.na(tiered$tier)]
+  thKey <- paste(ladders$framework, ladders$unit, ladders$metric, ladders$tier, sep = "\r")
+  ord <- ladders$tierOrder[match(paste(m$framework, m$unit, m$metric, m$tier, sep = "\r"), thKey)]
+  out <- data.table::data.table(scenario = as.character(m$scenario), replicate = as.integer(m$replicate),
                                 framework = m$framework, variant = m$variant, unit = m$unit,
-                                metric = m$metric, year = as.integer(m$year), value = m$value,
-                                tier = tier, tierOrder = ord)
+                                metric = m$metric, year = as.integer(m$year),
+                                value = as.numeric(m$value), tier = m$tier,
+                                tierOrder = as.numeric(ord))
+  dup <- duplicated(out[, c(replicateKey, "year"), with = FALSE])
+  if (any(dup)) {
+    fail("two rows for one key and year: ",
+         idList(paste(out$framework[dup], out$unit[dup], out$metric[dup], out$year[dup])))
+  }
   data.table::setorderv(out, c(replicateKey, "year"))
   out
 }
@@ -376,52 +486,67 @@ annualTiers <- function(metrics, ladders, variants = "plan") {
 #' For each replicate and tiered key (framework, variant, unit, metric; see
 #' [annualTiers()]) and each threshold, that is, each tier above the
 #' ladder's lowest: whether the replicate is already at or above that tier at
-#' its baseline (its first year), and otherwise the first year in which
-#' [tierOf()] gives that tier or a higher one. A jump over a tier crosses it
-#' too, in the same year. A later fall back does not undo a crossing (see
-#' [tierOccupancy()] for the tier in each year).
+#' its baseline (its first year), and otherwise the first year in which its
+#' tier is that tier or a higher one. A jump over a tier crosses it too, in
+#' the same year. A later fall back does not undo a crossing. Tiers are
+#' compared by the ladder's `tierOrder`, as it is.
+#'
+#' The annual history the crossings come from is returned with them, so that
+#' [crossingSummary()] reads both from one trajectory.
 #'
 #' @inheritParams annualTiers
-#' @return A `data.table` with `scenario, replicate, framework, variant, unit,
-#'   metric, tier, tierOrder, baselineYear, baselineTier, baselineAtOrAbove,
-#'   firstYear`; `firstYear` is `NA` for a replicate at or above the tier at
-#'   baseline, or one that never reaches it.
+#' @return A list:
+#'   * `crossings`: a `data.table` with `scenario, replicate, framework,
+#'     variant, unit, metric, tier, tierOrder, baselineYear, baselineTier,
+#'     baselineAtOrAbove, firstYear`; `firstYear` is `NA` for a replicate at
+#'     or above the tier at baseline, or one that never reaches it;
+#'   * `annual`: the [annualTiers()] table.
 #' @export
-tierCrossings <- function(metrics, ladders, variants = "plan") {
-  a <- annualTiers(metrics, ladders, variants)
+tierCrossings <- function(metrics, ladders, frameworks = registry("frameworks"),
+                          frameworkUnits = registry("frameworkUnits"), units = NULL,
+                          unitSets = NULL) {
+  a <- annualTiers(metrics, ladders, frameworks, frameworkUnits, units, unitSets)
   ladders <- data.table::as.data.table(ladders)
   out <- data.table::data.table(scenario = character(), replicate = integer(),
                                 framework = character(), variant = character(), unit = character(),
-                                metric = character(), tier = character(), tierOrder = integer(),
+                                metric = character(), tier = character(), tierOrder = numeric(),
                                 baselineYear = integer(), baselineTier = character(),
                                 baselineAtOrAbove = logical(), firstYear = integer())
-  if (!nrow(a)) return(out)
-  groups <- split(a, by = replicateKey, keep.by = TRUE)
-  rows <- lapply(groups, function(g) {
-    th <- ladders[ladders$framework == g$framework[1] & ladders$unit == g$unit[1] &
-                    ladders$metric == g$metric[1]]
-    th <- th[order(th$tierOrder)][-1]
-    b <- which.min(g$year)
-    at <- g$tierOrder[b] >= th$tierOrder
-    first <- vapply(seq_len(nrow(th)), function(i) {
-      if (at[i]) return(NA_integer_)
-      y <- g$year[g$tierOrder >= th$tierOrder[i]]
-      if (length(y)) as.integer(min(y)) else NA_integer_
-    }, integer(1))
-    data.table::data.table(g[rep(1L, nrow(th)), replicateKey, with = FALSE],
-                           tier = th$tier, tierOrder = as.integer(th$tierOrder),
-                           baselineYear = g$year[b], baselineTier = g$tier[b],
-                           baselineAtOrAbove = at, firstYear = first)
-  })
-  out <- data.table::rbindlist(c(list(out), rows))
-  data.table::setorderv(out, c(replicateKey, "tierOrder"))
-  out
+  if (nrow(a)) {
+    rows <- lapply(split(a, by = replicateKey, keep.by = TRUE), function(g) {
+      keep <- ladders$framework == g$framework[1] & ladders$unit == g$unit[1] &
+        ladders$metric == g$metric[1]
+      th <- ladders[keep]
+      th <- th[order(th$tierOrder)][-1]
+      crossingsOf(g, th$tier, th$tierOrder)
+    })
+    out <- data.table::rbindlist(c(list(out), rows))
+    data.table::setorderv(out, c(replicateKey, "tierOrder"))
+  }
+  list(crossings = out, annual = a)
+}
+
+# The crossing rows of one replicate's annual history `g` (one key) for the
+# thresholds `tiers` with orders `ord`.
+crossingsOf <- function(g, tiers, ord) {
+  b <- which.min(g$year)
+  at <- g$tierOrder[b] >= ord
+  first <- vapply(seq_along(ord), function(i) {
+    if (at[i]) return(NA_integer_)
+    y <- g$year[g$tierOrder >= ord[i]]
+    if (length(y)) as.integer(min(y)) else NA_integer_
+  }, integer(1))
+  data.table::data.table(g[rep(1L, length(ord)), replicateKey, with = FALSE],
+                         tier = tiers, tierOrder = as.numeric(ord),
+                         baselineYear = g$year[b], baselineTier = g$tier[b],
+                         baselineAtOrAbove = at, firstYear = first)
 }
 
 #' Share of replicates that crossed each threshold, by year
 #'
-#' Summarises [tierCrossings()] over the complete replicates of each scenario,
-#' per threshold (framework, variant, unit, metric, tier) and year in `years`:
+#' Summarises a [tierCrossings()] result over the complete replicates of each
+#' scenario, per threshold (framework, variant, unit, metric, tier) and year
+#' in `years`:
 #' * `nComplete`: the complete replicates (`status`);
 #' * `nBaselineAtOrAbove`: those at or above the tier at baseline;
 #' * `nAtRisk = nComplete - nBaselineAtOrAbove`;
@@ -429,22 +554,25 @@ tierCrossings <- function(metrics, ladders, variants = "plan") {
 #'   in or before the year, and their share of `nAtRisk` (`NA`, never 0, when
 #'   `nAtRisk` is 0). A crossing stays crossed;
 #' * `nAtOrAbove` and `shareAtOrAbove`: those at or above the tier in that
-#'   year (from `annual`), as a share of all complete replicates; it can fall;
+#'   year (from the annual history), as a share of all complete replicates; it
+#'   can fall;
 #' * `forecastCoverage`: the unit's value in `forecastCoverage`, or `NA`.
 #'
 #' These are shares of replicates under the scenario's stated assumptions,
 #' not probabilities: replicates differ in where development is placed, not
 #' in its rates or in fire.
 #'
-#' The call stops unless, for every threshold, the replicates of `crossings`
-#' and of `annual` are exactly the complete replicates of its scenario in
-#' `status`, and each has a tier in every year of `years` (report years).
+#' The call stops unless the crossings agree with their annual history (the
+#' baseline tier and every first year), `status` has one row per scenario and
+#' replicate, the replicates of every threshold are exactly the complete
+#' replicates of its scenario, and each has a tier in every year of `years`
+#' (report years).
 #'
-#' @param crossings From [tierCrossings()].
+#' @param crossings A [tierCrossings()] result: a list with `crossings` and
+#'   `annual`.
 #' @param years The years to summarise: report years of the metrics.
 #' @param status `collectMetrics()$status` (columns `scenario`, `replicate`,
 #'   `status`), of every scenario in `crossings`.
-#' @param annual From [annualTiers()], of the same metrics and ladders.
 #' @param forecastCoverage `NULL` (the default: `NA` for every unit), or a
 #'   `data.frame` with columns `framework`, `unit` and `forecastCoverage`, one
 #'   row per framework and unit. Provisional: the coverage table this is meant
@@ -454,19 +582,42 @@ tierCrossings <- function(metrics, ladders, variants = "plan") {
 #'   nEverCrossed, shareEverCrossed, nAtOrAbove, shareAtOrAbove,
 #'   forecastCoverage`.
 #' @export
-crossingSummary <- function(crossings, years, status, annual, forecastCoverage = NULL) {
+crossingSummary <- function(crossings, years, status, forecastCoverage = NULL) {
   fail <- function(...) stop("crossingSummary: ", ..., call. = FALSE)
-  stopifnot(is.data.frame(crossings), is.data.frame(status), is.data.frame(annual))
+  if (!is.list(crossings) || is.data.frame(crossings) ||
+      !identical(names(crossings), c("crossings", "annual"))) {
+    fail("crossings must be a tierCrossings() result (a list of crossings and annual)")
+  }
+  cr <- data.table::as.data.table(crossings$crossings)
+  an <- data.table::as.data.table(crossings$annual)
+  if (!is.data.frame(status) || !all(c("scenario", "replicate", "status") %in% names(status))) {
+    fail("status needs columns scenario, replicate and status")
+  }
+  st <- data.table::as.data.table(status)
+  if (anyDuplicated(st[, c("scenario", "replicate")])) {
+    fail("duplicate scenario / replicate rows in status")
+  }
   if (!is.numeric(years) || !length(years) || anyNA(years) || any(years != round(years))) {
     fail("years must be whole numbers")
   }
   years <- sort(unique(as.integer(years)))
-  if (!all(c("scenario", "replicate", "status") %in% names(status))) {
-    fail("status needs columns scenario, replicate and status")
+  # One trajectory: the crossings must be those of the annual history.
+  if (nrow(cr)) {
+    again <- data.table::rbindlist(lapply(split(cr, by = replicateKey, keep.by = TRUE), function(c1) {
+      g <- an[an$scenario == c1$scenario[1] & an$replicate == c1$replicate[1] &
+                an$framework == c1$framework[1] & an$variant == c1$variant[1] &
+                an$unit == c1$unit[1] & an$metric == c1$metric[1]]
+      if (!nrow(g)) fail("crossings and annual history do not agree: no history for ",
+                         paste(unlist(c1[1, replicateKey, with = FALSE]), collapse = " / "))
+      crossingsOf(g, c1$tier, c1$tierOrder)
+    }))
+    data.table::setorderv(again, c(replicateKey, "tierOrder"))
+    mine <- data.table::copy(cr)
+    data.table::setorderv(mine, c(replicateKey, "tierOrder"))
+    if (!isTRUE(all.equal(as.data.frame(mine), as.data.frame(again), check.attributes = FALSE))) {
+      fail("crossings and annual history do not agree; pass one tierCrossings() result")
+    }
   }
-  cr <- data.table::as.data.table(crossings)
-  an <- data.table::as.data.table(annual)
-  st <- data.table::as.data.table(status)
   cov <- NULL
   if (!is.null(forecastCoverage)) {
     cov <- data.table::as.data.table(forecastCoverage)
@@ -514,7 +665,7 @@ crossingSummary <- function(crossings, years, status, annual, forecastCoverage =
   if (!nrow(out)) {
     out <- data.table::data.table(scenario = character(), framework = character(),
                                   variant = character(), unit = character(), metric = character(),
-                                  tier = character(), tierOrder = integer(), year = integer(),
+                                  tier = character(), tierOrder = numeric(), year = integer(),
                                   nComplete = integer(), nBaselineAtOrAbove = integer(),
                                   nAtRisk = integer(), nEverCrossed = integer(),
                                   shareEverCrossed = numeric(), nAtOrAbove = integer(),
@@ -543,23 +694,25 @@ crossingSummary <- function(crossings, years, status, annual, forecastCoverage =
 #'   year, tier, tierOrder, nComplete, n, share`, every tier of the ladder
 #'   included (`n` 0 where no replicate is in it).
 #' @export
-tierOccupancy <- function(metrics, ladders, variants = "plan") {
-  a <- annualTiers(metrics, ladders, variants)
+tierOccupancy <- function(metrics, ladders, frameworks = registry("frameworks"),
+                          frameworkUnits = registry("frameworkUnits"), units = NULL,
+                          unitSets = NULL) {
+  a <- annualTiers(metrics, ladders, frameworks, frameworkUnits, units, unitSets)
   ladders <- data.table::as.data.table(ladders)
   out <- data.table::data.table(scenario = character(), framework = character(),
                                 variant = character(), unit = character(), metric = character(),
-                                year = integer(), tier = character(), tierOrder = integer(),
+                                year = integer(), tier = character(), tierOrder = numeric(),
                                 nComplete = integer(), n = integer(), share = numeric())
   if (!nrow(a)) return(out)
-  groups <- split(a, by = c(summaryKey, "year"), keep.by = TRUE)
-  rows <- lapply(groups, function(g) {
-    th <- ladders[ladders$framework == g$framework[1] & ladders$unit == g$unit[1] &
-                    ladders$metric == g$metric[1]]
+  rows <- lapply(split(a, by = c(summaryKey, "year"), keep.by = TRUE), function(g) {
+    keep <- ladders$framework == g$framework[1] & ladders$unit == g$unit[1] &
+      ladders$metric == g$metric[1]
+    th <- ladders[keep]
     th <- th[order(th$tierOrder)]
     nC <- data.table::uniqueN(g$replicate)
     n <- vapply(th$tier, function(t) sum(g$tier == t), integer(1), USE.NAMES = FALSE)
     data.table::data.table(g[rep(1L, nrow(th)), c(summaryKey, "year"), with = FALSE],
-                           tier = th$tier, tierOrder = as.integer(th$tierOrder),
+                           tier = th$tier, tierOrder = as.numeric(th$tierOrder),
                            nComplete = as.integer(nC), n = as.integer(n), share = n / nC)
   })
   out <- data.table::rbindlist(c(list(out), rows))

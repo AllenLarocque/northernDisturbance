@@ -1,9 +1,11 @@
 #' The tier of a value on one threshold ladder
 #'
-#' The one boundary evaluator of the package: [assignTier()] calls it for
-#' every tiered row, and [annualTiers()] (so [tierCrossings()],
-#' [crossingSummary()] and [tierOccupancy()]) for every forecast value. A
-#' value is in the first tier, by `tierOrder`, whose `upper` admits it:
+#' The boundary rule of the package, exported. `tierOf()`, [assignTier()]
+#' and so [annualTiers()] (which tiers through [assignTier()], and on which
+#' [tierCrossings()], [crossingSummary()] and [tierOccupancy()] build) all call
+#' the same two internal helpers: one checks the ladder, one places each value.
+#' `tierOf()` adds only its own argument checks and messages. A value is in
+#' the first tier, by `tierOrder`, whose `upper` admits it:
 #' `value < upper`, or `value == upper` where that tier's `upperInclusive` is
 #' `TRUE`. So the plan wording "Desirable < 6,000; Cautionary 6,000 - 12,000;
 #' High Risk > 12,000" puts both 6,000 and 12,000 in Cautionary.
