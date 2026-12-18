@@ -653,13 +653,18 @@ runAdapters <- function(layers, sources = registry("sources"), ...,
     rows <- a[a$fun == fn, , drop = FALSE]
     args <- stats::setNames(layers[rows$sourceKey], rows$arg)
     extra <- dots[names(dots) %in% names(formals(f))]
+    # Matched as a call of the exported adapter would be (a catalog may
+    # abbreviate an argument; one the adapter does not take stops), then
+    # handed to its implementation under the adapter's own argument names.
+    given <- matchAdapterArgs(f, fn, c(args, list(sources = sources, corrections = NULL), extra),
+                              c(rows$sourceKey, "sources", "corrections", names(extra)))
+    given <- given[names(given) != "corrections"]
     # The exported adapter's defaults (registries, rules) for what is not given.
-    given <- c(rows$arg, "sources", "corrections", names(extra))
     fm <- formals(f)
-    open <- setdiff(names(fm), given)
+    open <- setdiff(names(fm), c(names(given), "corrections"))
     open <- open[!vapply(open, function(n) identical(fm[[n]], quote(expr = )), logical(1))]
     defaults <- lapply(fm[open], eval, envir = environment(f))
-    out <- do.call(impl[[fn]], c(args, list(sources = sources, rc = rc), defaults, extra))
+    out <- do.call(impl[[fn]], c(given, list(rc = rc), defaults))
     features <- mergeFeatures(features, out$features)
     overrides <- rbind(overrides, out$overrides)
   }
@@ -667,6 +672,20 @@ runAdapters <- function(layers, sources = registry("sources"), ...,
   list(features = features, overrides = overrides,
        corrections = correctionUsage(features, rc, sources, names(layers),
                                      "runAdapters"))
+}
+
+# The arguments `args` (a named list) of a call of the exported adapter `f`
+# (named `fn`), under the names R matches them to: exact, then partial, and an
+# argument `f` does not take stops, as that call would. `labels` name the
+# values in the error (a layer by its source key).
+matchAdapterArgs <- function(f, fn, args, labels) {
+  syms <- make.unique(labels)
+  call <- as.call(c(list(as.name(fn)), stats::setNames(lapply(syms, as.name), names(args))))
+  matched <- tryCatch(as.list(match.call(f, call))[-1],
+                      error = function(e) {
+                        stop("runAdapters: ", fn, ": ", conditionMessage(e), call. = FALSE)
+                      })
+  stats::setNames(args[match(vapply(matched, as.character, ""), syms)], names(matched))
 }
 
 # The implementation of each exported adapter: the same arguments, with `rc`

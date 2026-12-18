@@ -333,7 +333,8 @@
   `runAdapters()` checks `corrections` once for the build, hands that checked copy to every
   adapter and returns a new table with `nFeatures` and `usage` per row (`applied`,
   `noFeatureRetained`, `sourceNotInBuild`), with one message for the unused rows. The table is
-  checked at the start of every adapter call and build, also when every layer is empty. An
+  checked at the start of every adapter call and build, also when every layer is empty. It
+  matches the argument names of the sources registry as a call of the adapter would. An
   adapter called on its own checks and uses the `corrections` it is given, also while a build
   runs; the package keeps no state between calls.
 * A row applies to every feature of its record: its `sourceID` in the sources of one

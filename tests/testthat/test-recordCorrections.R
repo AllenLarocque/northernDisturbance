@@ -523,3 +523,17 @@ test_that("every adapter of the sources registry has an implementation that take
     expect_true(all(sub("^corrections$", "rc", pub) %in% names(formals(impl[[fn]]))), info = fn)
   }
 })
+
+test_that("runAdapters() matches a catalog's argument names as the exported adapter does", {
+  v <- rcAreas(c("1002082", "B1"))
+  # An abbreviation of `areas`, as a call of adaptILC() takes it.
+  src <- data.table::copy(registry("sources"))[sourceKey == "ilcAreas", adapter := "adaptILC:area"]
+  expect_invisible(validateRegistry("sources", src))
+  out <- suppressMessages(runAdapters(list(ilcAreas = v), sources = src))
+  expect_identical(out$features$attr$type, c("mineClosed", "remediation"))
+  expect_identical(out$corrections$usage, "applied")
+  # An argument of the implementation only is not one of the adapter.
+  src <- data.table::copy(registry("sources"))[sourceKey == "ilcAreas", adapter := "adaptILC:keys"]
+  expect_error(suppressMessages(runAdapters(list(ilcAreas = v), sources = src)),
+               "^runAdapters: adaptILC: unused argument \\(keys = ilcAreas\\)$")
+})
