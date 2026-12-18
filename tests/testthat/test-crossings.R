@@ -187,6 +187,43 @@ test_that("collectMetrics: expected is the whole current manifest per replicate,
   expect_identical(collect(root)$status$replicate, 1:4)
 })
 
+test_that("collectMetrics: the writer's mandatory manifest fields are required, in both manifests", {
+  root <- withr::local_tempdir()
+  writeRep(root, bath(c(1, 2, 3), 1L), manifestOf(replicate = 1L), k = 1L)
+  for (f in c("formatVersion", "runSeed", "row.start", "row.end", "row.reportInterval")) {
+    drop <- function(k) { e <- expectFor()(k); e[names(e) != f] }
+    expect_error(collect(root, expected = drop, replicates = 1L), f)
+  }
+  # Missing in the saved manifest only: stale.
+  m <- manifestOf(replicate = 1L)
+  writeRep(root, bath(c(1, 2, 3), 1L), m[m$name != "runSeed"], k = 1L)
+  out <- collect(root, replicates = 1L)
+  expect_identical(out$status$status, "stale")
+  expect_match(out$status$reason, "runSeed")
+  # A present, empty interval is one report at start.
+  writeRep(root, bath(1, 1L, years = 2025L), manifestOf(replicate = 1L, end = 2025L, interval = NA),
+           k = 1L)
+  out <- collect(root, expected = expectFor(end = 2025L, interval = NA), replicates = 1L)
+  expect_identical(out$status$status, "complete")
+  expect_identical(out$years, 2025L)
+})
+
+test_that("collectMetrics: a unit set with no admitted units is fine if the framework has some", {
+  root <- withr::local_tempdir()
+  # The regional filter admitted no unit of the layer: only the whole range reports.
+  n <- nt1Rows(c(20, 40), years = c(2024L, 2030L), units = "NT1")
+  man <- manifestOf("n1", 1L, 1L, studyArea = "nt1Boreal", frameworks = "ecccBoreal/plan",
+                    start = 2024L, end = 2030L, interval = 6L)
+  writeRep(root, n, man, scenario = "n1")
+  rangeOnly <- nt1Units()[unit == "NT1"]
+  out <- collect(root, "n1", nt1Expect(replicates = 1L), units = rangeOnly)
+  expect_identical(out$status$status, "complete")
+  expect_identical(out$units$unit, "NT1")
+  # No admitted unit at all for the framework: stop.
+  expect_error(collect(root, "n1", nt1Expect(replicates = 1L), units = rangeOnly[0]),
+               "no reporting units.*ecccBoreal")
+})
+
 test_that("collectMetrics: a missing or malformed manifest or metrics file fails the replicate; a check hook can fail it", {
   root <- withr::local_tempdir()
   writeRep(root, bath(c(1, 2, 3), 1L), NULL, k = 1L)
@@ -279,7 +316,7 @@ test_that("collectMetrics: the required grid comes from the schedule and the rep
            manifestOf(replicate = 2L), k = 2L)
   expect_error(collect(root, replicates = 1:2), "duplicate required.*2030")
   # Reporting units of a unit set of the scope must be given.
-  expect_error(collect(root, replicates = 1:2, units = bathUnits()[0]), "no reporting units.*cldfRAA")
+  expect_error(collect(root, replicates = 1:2, units = bathUnits()[0]), "no reporting units.*bathurstCLDF")
 })
 
 test_that("collectMetrics: an ECCC replicate needs all three percent metrics in every unit", {
@@ -328,16 +365,16 @@ test_that("collectMetrics: fire = none gives no fire or total percent rows", {
   out <- collect(root, "n1", nt1Expect(replicates = 2L, fire = "none"), units = nt1Units())
   expect_identical(out$status$status, c("complete", "complete"))
   expect_identical(unique(out$metrics$metric), "humanDisturbedPct")
-  cr <- tierCrossings(out$metrics, TH(), units = out$units)
+  cr <- tierCrossings(out, TH())
   expect_false("totalDisturbedPct" %in% cr$crossings$metric)
-  expect_identical(nrow(tierOccupancy(out$metrics, TH(), units = out$units)), 0L)
+  expect_identical(nrow(tierOccupancy(out, TH())), 0L)
 })
 
 # ---- annualTiers / tierCrossings ----
 
 test_that("tierCrossings: first year at or above each tier, from the risk set", {
   out <- collect(riskSet(withr::local_tempdir()))
-  cr <- tierCrossings(out$metrics, TH(), units = out$units)
+  cr <- tierCrossings(out, TH())
   expect_identical(names(cr), c("crossings", "annual"))
   x <- cr$crossings
   expect_identical(names(x), c("scenario", "replicate", "framework", "variant", "unit",
@@ -353,9 +390,9 @@ test_that("tierCrossings: first year at or above each tier, from the risk set", 
 })
 
 test_that("tierCrossings: boundaries as assignTier() draws them", {
-  at <- tierCrossings(bath(c(8000, 12000, 12000)), TH())$crossings
+  at <- tierCrossings(bath(c(8000, 12000, 12000)), TH(), units = bathUnits())$crossings
   expect_identical(at$firstYear[at$tier == "High Risk"], NA_integer_)
-  over <- tierCrossings(bath(c(8000, 12000.01, 12000)), TH())$crossings
+  over <- tierCrossings(bath(c(8000, 12000.01, 12000)), TH(), units = bathUnits())$crossings
   expect_identical(over$firstYear[over$tier == "High Risk"], 2030L)
   nt <- function(v) {
     n <- nt1Rows(v, years = c(2024L, 2030L), units = "NT1")
@@ -370,10 +407,10 @@ test_that("tierCrossings: boundaries as assignTier() draws them", {
 })
 
 test_that("tierCrossings: a reversal keeps the first year; a jump crosses every tier", {
-  rev <- tierCrossings(bath(c(5000, 7000, 5000), years = 2024:2026), TH())$crossings
+  rev <- tierCrossings(bath(c(5000, 7000, 5000), years = 2024:2026), TH(), units = bathUnits())$crossings
   expect_identical(rev$firstYear[rev$tier == "Cautionary"], 2025L)
   expect_identical(rev$firstYear[rev$tier == "High Risk"], NA_integer_)
-  jump <- tierCrossings(bath(c(5000, 13000, 13000)), TH())$crossings
+  jump <- tierCrossings(bath(c(5000, 13000, 13000)), TH(), units = bathUnits())$crossings
   expect_identical(jump$tier, c("Cautionary", "High Risk"))
   expect_identical(jump$firstYear, c(2030L, 2030L))
 })
@@ -382,7 +419,7 @@ test_that("tierCrossings: numeric tier orders are kept as they are", {
   th <- TH()
   keep <- th$framework == "bathurstCLDF"
   th$tierOrder[keep] <- th$tierOrder[keep] / 10
-  jump <- tierCrossings(bath(c(5000, 13000, 13000)), th)
+  jump <- tierCrossings(bath(c(5000, 13000, 13000)), th, units = bathUnits())
   expect_identical(jump$crossings$tierOrder, c(0.2, 0.3))
   expect_identical(jump$crossings$firstYear, c(2030L, 2030L))
   expect_identical(jump$annual$tierOrder, c(0.1, 0.3, 0.3))
@@ -404,7 +441,7 @@ test_that("tierCrossings: two metrics on one unit stay separate", {
 
 test_that("annualTiers: the report's eligibility, ladders from the registry, checked against the run", {
   m <- bath(c(8000, 12500, 12600))
-  a <- annualTiers(m, TH())
+  a <- annualTiers(m, TH(), units = bathUnits())
   expect_identical(a$tier, c("Cautionary", "High Risk", "High Risk"))
   expect_identical(a$tierOrder, c(2, 3, 3))
   # Contribution rows and other variants are not tiered.
@@ -416,22 +453,47 @@ test_that("annualTiers: the report's eligibility, ladders from the registry, che
     source = NA_character_, evidence = "test"))
   m2 <- rbind(m, mRows(100, 2025L, type = "settlement", metric = "typeContributionKm2"),
               bath(1, years = 2025L, variant = "wider"))
-  expect_identical(nrow(annualTiers(m2, TH(), frameworks = fw)), 3L)
+  expect_identical(nrow(annualTiers(m2, TH(), units = bathUnits(), frameworks = fw)), 3L)
   # A metric the report leaves untiered (frameworkUnits) gets no tier, ladder or not.
   fu <- registry("frameworkUnits")
   fu$tiered[fu$framework == "bathurstCLDF"] <- FALSE
-  expect_identical(nrow(annualTiers(m, TH(), frameworkUnits = fu)), 0L)
-  expect_identical(nrow(tierCrossings(m, TH(), frameworkUnits = fu)$crossings), 0L)
+  expect_identical(nrow(annualTiers(m, TH(), units = bathUnits(), frameworkUnits = fu)), 0L)
+  expect_identical(nrow(tierCrossings(m, TH(), units = bathUnits(), frameworkUnits = fu)$crossings), 0L)
   # A tier written by the run that the ladder does not give: ladder drift.
   m$tier <- c("Cautionary", "Cautionary", "High Risk")
-  expect_error(annualTiers(m, TH()), "differs from the run's tier")
+  expect_error(annualTiers(m, TH(), units = bathUnits()), "differs from the run's tier")
+})
+
+test_that("the tier functions need the report's units: the collected result, or units given", {
+  m <- bath(c(8000, 12500, 12600))
+  expect_error(annualTiers(m, TH()), "units")
+  expect_error(tierCrossings(m, TH()), "units")
+  expect_error(tierOccupancy(m, TH()), "units")
+  out <- collect(riskSet(withr::local_tempdir()))
+  expect_error(annualTiers(out, TH(), units = bathUnits()), "units")
+  expect_identical(nrow(annualTiers(out, TH())), 9L)
+})
+
+test_that("an ECCC report over the whole range and a region tiers the range only, through the documented calls", {
+  root <- withr::local_tempdir()
+  man <- function(k) manifestOf("n1", k, 1L, studyArea = "nt1Boreal", frameworks = "ecccBoreal/plan",
+                                start = 2024L, end = 2030L, interval = 6L)
+  writeRep(root, nt1Rows(c(20, 40), years = c(2024L, 2030L)), man(1L), scenario = "n1")
+  out <- collect(root, "n1", nt1Expect(replicates = 1L), units = nt1Units())
+  expect_identical(out$status$status, "complete")
+  cr <- tierCrossings(out, TH())
+  expect_identical(unique(cr$crossings$unit), "NT1")
+  expect_identical(cr$crossings$firstYear, 2030L)
+  expect_identical(unique(tierOccupancy(out, TH())$unit), "NT1")
+  cs <- crossingSummary(cr, c(2024L, 2030L), out$status)
+  expect_equal(cs$shareEverCrossed, c(0, 1))
 })
 
 # ---- crossingSummary ----
 
 test_that("crossingSummary: the risk set excludes replicates at or above at baseline", {
   out <- collect(riskSet(withr::local_tempdir()))
-  cs <- crossingSummary(tierCrossings(out$metrics, TH(), units = out$units),
+  cs <- crossingSummary(tierCrossings(out, TH()),
                         c(2025L, 2030L, 2035L), out$status)
   hr <- cs[cs$tier == "High Risk"]
   expect_identical(hr$year, c(2025L, 2030L, 2035L))
@@ -448,7 +510,7 @@ test_that("crossingSummary: nobody at risk gives NA, never 0", {
   root <- withr::local_tempdir()
   for (k in 1:2) writeRep(root, bath(c(12500, 13000, 13500), k), manifestOf(replicate = k), k = k)
   out <- collect(root, replicates = 1:2)
-  cs <- crossingSummary(tierCrossings(out$metrics, TH(), units = out$units), 2030L, out$status)
+  cs <- crossingSummary(tierCrossings(out, TH()), 2030L, out$status)
   hr <- cs[cs$tier == "High Risk"]
   expect_identical(hr$nAtRisk, 0L)
   expect_identical(hr$shareEverCrossed, NA_real_)
@@ -457,19 +519,19 @@ test_that("crossingSummary: nobody at risk gives NA, never 0", {
 
 test_that("crossingSummary: after a reversal the crossed share stays, the share at or above drops", {
   m <- bath(c(5000, 7000, 5000), years = 2024:2026)
-  cs <- crossingSummary(tierCrossings(m, TH()), 2024:2026, completeStatus())
+  cs <- crossingSummary(tierCrossings(m, TH(), units = bathUnits()), 2024:2026, completeStatus())
   ca <- cs[cs$tier == "Cautionary"]
   expect_equal(ca$shareEverCrossed, c(0, 1, 1))
   expect_equal(ca$shareAtOrAbove, c(0, 1, 0))
-  occ <- tierOccupancy(m, TH())
+  occ <- tierOccupancy(m, TH(), units = bathUnits())
   expect_equal(occ[tier == "Cautionary"]$share, c(0, 1, 0))
   expect_equal(occ[tier == "Desirable"]$share, c(1, 0, 1))
   expect_identical(occ[tier == "Cautionary"]$year, 2024:2026)
 })
 
 test_that("crossingSummary: crossings and their annual history must be one trajectory", {
-  up <- tierCrossings(bath(c(5000, 13000, 13000)), TH())
-  flat <- tierCrossings(bath(c(5000, 5000, 5000)), TH())
+  up <- tierCrossings(bath(c(5000, 13000, 13000)), TH(), units = bathUnits())
+  flat <- tierCrossings(bath(c(5000, 5000, 5000)), TH(), units = bathUnits())
   mixed <- list(crossings = up$crossings, annual = flat$annual)
   expect_error(crossingSummary(mixed, 2030L, completeStatus()), "do not agree")
   expect_error(crossingSummary(up$crossings, 2030L, completeStatus()), "tierCrossings")
@@ -478,7 +540,7 @@ test_that("crossingSummary: crossings and their annual history must be one traje
 test_that("crossingSummary: forecastCoverage is optional; status and replicates must match", {
   m <- rbind(bath(c(5000, 7000, 5000), years = 2024:2026),
              bath(c(1, 2, 3), years = 2024:2026, unit = "Area 2"))
-  cr <- tierCrossings(m, TH())
+  cr <- tierCrossings(m, TH(), units = bathUnits(c("Area 1", "Area 2")))
   cov <- data.table::data.table(framework = "bathurstCLDF", unit = "Area 1", forecastCoverage = 0.8)
   cs <- crossingSummary(cr, 2025L, completeStatus(), forecastCoverage = cov)
   expect_equal(cs[unit == "Area 1"]$forecastCoverage, c(0.8, 0.8))
@@ -490,7 +552,7 @@ test_that("crossingSummary: forecastCoverage is optional; status and replicates 
 
 test_that("tierOccupancy: every tier of the ladder, per year, shares sum to 1", {
   out <- collect(riskSet(withr::local_tempdir()))
-  occ <- tierOccupancy(out$metrics, TH(), units = out$units)
+  occ <- tierOccupancy(out, TH())
   expect_identical(names(occ), c("scenario", "framework", "variant", "unit", "metric", "year",
                                  "tier", "tierOrder", "nComplete", "n", "share"))
   expect_identical(nrow(occ), 9L)

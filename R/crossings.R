@@ -14,8 +14,12 @@ contributionMetrics <- list(
   percentDisturbed = character()
 )
 
-# Manifest fields that name a replicate; the expected manifest must carry them.
-identityFields <- c("row.scenario", "replicate", "ndRef")
+# Manifest fields the scenario runner always writes (tools/scenarios.R,
+# scenarioManifest()): both the expected and the saved manifest must have them.
+# The first three name the replicate; the row fields give the report years.
+# A field present with the value NA (an empty reportInterval) is not missing.
+mandatoryFields <- c("row.scenario", "replicate", "ndRef", "formatVersion", "runSeed",
+                     "row.start", "row.end", "row.reportInterval")
 
 # Keys of the crossing and summary tables.
 replicateKey <- c("scenario", "replicate", "framework", "variant", "unit", "metric")
@@ -44,9 +48,12 @@ summaryKey <- c("scenario", "framework", "variant", "unit", "metric")
 #'
 #' **Stops.** The call stops, with no result, on a defect of the inputs or of
 #' a complete replicate's metrics:
-#' * `expected` is not a function, or `expected(k)` does not name the
-#'   replicate (`row.scenario` is `scenario`, `replicate` is `k`, `ndRef` is
-#'   set);
+#' * `expected` is not a function, or `expected(k)` lacks a field the
+#'   scenario runner always writes (`row.scenario`, `replicate`, `ndRef`,
+#'   `formatVersion`, `runSeed`, `row.start`, `row.end`,
+#'   `row.reportInterval`; a field present as `NA` is not missing), or does
+#'   not name the replicate (`row.scenario` is `scenario`, `replicate` is `k`,
+#'   `ndRef` is set). A saved manifest without one of them is `stale`;
 #' * `frameworkMetrics.csv` is unreadable, has other columns, or has a record
 #'   the reader would discard or warn about;
 #' * a row of another scenario or replicate, or a value that is not finite;
@@ -70,10 +77,11 @@ summaryKey <- c("scenario", "framework", "variant", "unit", "metric")
 #'   `fireTreatment` `none` in a replicate's manifest, its fire and total
 #'   percent rows are dropped (the total would be the human part alone) and
 #'   not required;
-#' * units: for each framework, the unit sets of the study area
-#'   (`row.studyArea` in `studyAreas`) that `frameworkUnits` lists for it,
-#'   and the rows of `units` in those sets whose `framework` field names it.
-#'   Each such unit set must have a unit in `units`.
+#' * units: for each framework, the rows of `units` in the unit sets of the
+#'   study area (`row.studyArea` in `studyAreas`) that `frameworkUnits` lists
+#'   for it, whose `framework` field names it (northStudyArea leaves out the
+#'   units a `unitFilter` excludes). As in the report writer, a framework
+#'   needs one such unit; a unit set may give none.
 #'
 #' @param dir The folder that holds the scenario folders (e.g. `outputs`).
 #' @param scenario A single scenario name.
@@ -128,7 +136,7 @@ collectMetrics <- function(dir, scenario, expected, units, years = NULL, replica
   validateRegistry("studyAreas", studyAreas, unitSets = unitSets)
   expectedFor <- function(k) {
     e <- asManifest(expected(k), function(...) fail("expected(", k, "): ", ...))
-    miss <- setdiff(identityFields, names(e))
+    miss <- setdiff(mandatoryFields, names(e))
     if (length(miss)) fail("expected(", k, ") lacks ", idList(miss))
     if (e[["row.scenario"]] != scenario) {
       fail("expected(", k, ") has row.scenario ", e[["row.scenario"]], ", not ", scenario)
@@ -274,12 +282,15 @@ reportScope <- function(e, units, frameworks, frameworkUnits, studyAreas, unitSe
     }
     sets <- intersect(areaSets, frameworkUnits$unitSet[frameworkUnits$framework == fw])
     if (!length(sets)) fail("no unit set of ", e[["row.studyArea"]], " is in frameworkUnits for ", fw)
-    data.table::rbindlist(lapply(sets, function(s) {
-      u <- unique(units$unit[units$framework == fw & units$unitSet == s])
-      if (!length(u)) fail("no reporting units of unit set ", s, " for ", fw, " in units")
-      data.table::data.table(framework = fw, variant = variant, family = family,
-                             unitSet = s, unit = u)
-    }))
+    # As the report writer: the framework needs a unit across its unit sets; a
+    # set whose units a unitFilter left out of the framework adds none.
+    u <- unique(units[units$framework == fw & units$unitSet %in% sets, c("unitSet", "unit")])
+    if (!nrow(u)) {
+      fail("no reporting units for ", fw, " in units (its unit sets in ", e[["row.studyArea"]], ": ",
+           idList(sets), ")")
+    }
+    data.table::data.table(framework = fw, variant = variant, family = family,
+                           unitSet = u$unitSet, unit = u$unit)
   }))
 }
 
@@ -423,9 +434,30 @@ readMetricsFile <- function(f, lab, fail) {
   m
 }
 
+# The metrics and units of a tier call: from a collectMetrics() result, or a
+# metrics table with units given. Units are never optional: with no units,
+# assignTier() cannot tell a unit's unit set and may apply another set's rule.
+tierInput <- function(x, units, fail) {
+  if (is.list(x) && !is.data.frame(x)) {
+    if (!all(c("metrics", "units") %in% names(x))) {
+      fail("x must be a collectMetrics() result or a frameworkMetrics table")
+    }
+    if (!is.null(units)) fail("units come with a collectMetrics() result; do not give them too")
+    return(list(metrics = x$metrics, units = unique(expandUnits(x$units))))
+  }
+  if (!is.data.frame(x)) fail("x must be a collectMetrics() result or a frameworkMetrics table")
+  if (is.null(units)) fail("units are required with a metrics table (the report's units)")
+  if (inherits(units, "SpatVector")) units <- terra::values(units)
+  if (!is.data.frame(units) || !all(c("unitSet", "unit", "framework") %in% names(units))) {
+    fail("units needs columns unitSet, unit and framework")
+  }
+  list(metrics = x, units = unique(expandUnits(units)))
+}
+
 #' The tier of every tiered forecast value
 #'
-#' Tiers `metrics` with [assignTier()], so with its eligibility (the plan
+#' Tiers the metrics of `x` with [assignTier()] over the report's units, so
+#' with its eligibility (the plan
 #' variant's required rows, on a unit set and unit that `frameworkUnits`
 #' marks `tiered`) and its boundaries (the helpers [tierOf()] uses too), with
 #' `ladders` as the thresholds. The ladders come from the thresholds registry
@@ -434,25 +466,26 @@ readMetricsFile <- function(f, lab, fail) {
 #' is set and differs (the ladders are not the run's). Rows left untiered get
 #' no row here.
 #'
-#' @param metrics A frameworkMetrics table, usually `collectMetrics()$metrics`.
+#' @param x A [collectMetrics()] result (its `metrics` and `units`), or a
+#'   frameworkMetrics table with `units` given.
 #' @param ladders A thresholds registry (see [registry()]), from the `ndRef`
 #'   the replicates ran with, plus its overrides.
 #' @param frameworks,frameworkUnits,unitSets As for [assignTier()].
-#' @param units `NULL`, or the reporting units, as for [assignTier()]
-#'   (`collectMetrics()$units`).
+#' @param units The reporting units, as for [assignTier()] (columns
+#'   `unitSet`, `unit`, `framework`, frameworks `|`-separated): required with a
+#'   metrics table, not allowed with a [collectMetrics()] result, which
+#'   carries them. They decide which unit set a unit is in, and so its
+#'   eligibility.
 #' @return A `data.table` with `scenario, replicate, framework, variant, unit,
 #'   metric, year, value, tier, tierOrder` (the ladder's own, numeric),
 #'   ordered by those keys and year.
 #' @export
-annualTiers <- function(metrics, ladders, frameworks = registry("frameworks"),
-                        frameworkUnits = registry("frameworkUnits"), units = NULL,
-                        unitSets = NULL) {
+annualTiers <- function(x, ladders, units, frameworks = registry("frameworks"),
+                        frameworkUnits = registry("frameworkUnits"), unitSets = NULL) {
   fail <- function(...) stop("annualTiers: ", ..., call. = FALSE)
-  stopifnot(is.data.frame(metrics))
-  if (!is.null(units)) {
-    if (inherits(units, "SpatVector")) units <- terra::values(units)
-    units <- unique(expandUnits(units))
-  }
+  input <- tierInput(x, if (missing(units)) NULL else units, fail)
+  metrics <- input$metrics
+  units <- input$units
   ladders <- data.table::as.data.table(ladders)
   tiered <- assignTier(metrics, thresholds = ladders, frameworks = frameworks,
                        frameworkUnits = frameworkUnits, units = units, unitSets = unitSets)
@@ -502,10 +535,11 @@ annualTiers <- function(metrics, ladders, frameworks = registry("frameworks"),
 #'     or above the tier at baseline, or one that never reaches it;
 #'   * `annual`: the [annualTiers()] table.
 #' @export
-tierCrossings <- function(metrics, ladders, frameworks = registry("frameworks"),
-                          frameworkUnits = registry("frameworkUnits"), units = NULL,
-                          unitSets = NULL) {
-  a <- annualTiers(metrics, ladders, frameworks, frameworkUnits, units, unitSets)
+tierCrossings <- function(x, ladders, units, frameworks = registry("frameworks"),
+                          frameworkUnits = registry("frameworkUnits"), unitSets = NULL) {
+  fail <- function(...) stop("tierCrossings: ", ..., call. = FALSE)
+  input <- tierInput(x, if (missing(units)) NULL else units, fail)
+  a <- annualTiers(input$metrics, ladders, input$units, frameworks, frameworkUnits, unitSets)
   ladders <- data.table::as.data.table(ladders)
   out <- data.table::data.table(scenario = character(), replicate = integer(),
                                 framework = character(), variant = character(), unit = character(),
@@ -694,10 +728,11 @@ crossingSummary <- function(crossings, years, status, forecastCoverage = NULL) {
 #'   year, tier, tierOrder, nComplete, n, share`, every tier of the ladder
 #'   included (`n` 0 where no replicate is in it).
 #' @export
-tierOccupancy <- function(metrics, ladders, frameworks = registry("frameworks"),
-                          frameworkUnits = registry("frameworkUnits"), units = NULL,
-                          unitSets = NULL) {
-  a <- annualTiers(metrics, ladders, frameworks, frameworkUnits, units, unitSets)
+tierOccupancy <- function(x, ladders, units, frameworks = registry("frameworks"),
+                          frameworkUnits = registry("frameworkUnits"), unitSets = NULL) {
+  fail <- function(...) stop("tierOccupancy: ", ..., call. = FALSE)
+  input <- tierInput(x, if (missing(units)) NULL else units, fail)
+  a <- annualTiers(input$metrics, ladders, input$units, frameworks, frameworkUnits, unitSets)
   ladders <- data.table::as.data.table(ladders)
   out <- data.table::data.table(scenario = character(), framework = character(),
                                 variant = character(), unit = character(), metric = character(),

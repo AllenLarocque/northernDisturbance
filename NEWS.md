@@ -363,7 +363,9 @@
   * `collectMetrics(dir, scenario, expected, units)` reads each replicate
     `<dir>/<scenario>/r<k>/` (`manifest.csv`, `frameworkReport/frameworkMetrics.csv`,
     `DONE`). `expected` is a function of the replicate returning its whole current
-    manifest, which must name it (`row.scenario`, `replicate`, `ndRef`).
+    manifest. It must have the fields the scenario runner always writes (`row.scenario`,
+    `replicate`, `ndRef`, `formatVersion`, `runSeed`, `row.start`, `row.end`,
+    `row.reportInterval`; present as `NA` is not missing) and name the replicate.
     * A status, and the call goes on: `failed` (not run; no `DONE`; `manifest.csv`
       missing or malformed, a ragged record included; no `frameworkMetrics.csv`; refused
       by a caller's `check`), `stale` (a manifest name in one and not the other, or a value
@@ -376,12 +378,16 @@
     * The report grid comes from the manifest and the reporting units, never from the
       rows: the years of the schedule (`row.start`, `row.end`, `row.reportInterval`) or
       `years`; the variants of `row.frameworks` with their effective metric
-      (`frameworkMethod()`, so a child variant inherits it); the units of the study
-      area's unit sets that `frameworkUnits` lists per framework. Required rows (`type`
+      (`frameworkMethod()`, so a child variant inherits it); the reporting units of the
+      study area's unit sets that `frameworkUnits` lists per framework. As in the report
+      writer, a framework needs one unit; a unit set may give none. Required rows (`type`
       `NA`) must fill it with one row each; contribution rows may be any subset of it,
       unique on the full key with the `type`. With `fireTreatment` `none` the fire and
       total percent rows are dropped and not required.
-  * `annualTiers()` tiers the metrics through `assignTier()` (its eligibility from
+  * `annualTiers()`, `tierCrossings()` and `tierOccupancy()` take the `collectMetrics()`
+    result, which carries the report's units, or a metrics table with `units` given:
+    the units decide a unit's unit set, so they are never optional.
+    `annualTiers()` tiers the metrics through `assignTier()` (its eligibility from
     `frameworkUnits`, the thresholds registry as ladders) and stops where a tier the run
     wrote differs. `tierCrossings()` returns the first year each replicate reaches each
     tier (a jump crosses every tier between) together with that annual history;
