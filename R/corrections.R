@@ -19,7 +19,7 @@
 #' **Which features.** A row applies to every feature whose `sourceID` is the
 #' row's and whose source is in the row's **record namespace**. A source's
 #' namespace is its `recordNamespace` in the sources registry, or its own key
-#' if that is empty. A namespace is only a name, shared by the sources that hold
+#' if that is empty or blank. A namespace is only a name, shared by the sources that hold
 #' the same records with the same ID field (`ilcAreasAfterECCC` is in namespace
 #' `ilcAreas`); no source of that key need be in the build. These are the versions of one record: the features of that
 #' ID in the sources of one namespace, each with its own `featureID`. Within one
@@ -89,10 +89,24 @@ correctionFields <- function() {
   names(correctionHandlers)
 }
 
-# The record namespace of each source key: its recordNamespace, or itself.
+# The record namespace of each source key: its recordNamespace, or itself
+# where that is NA, empty or blank.
 recordNamespaces <- function(keys, sources) {
   ns <- sources$recordNamespace[match(keys, sources$sourceKey)]
-  ifelse(is.na(ns), keys, ns)
+  own <- is.na(ns) | !nzchar(trimws(ns))
+  ns[own] <- keys[own]
+  ns
+}
+
+# The corrections table that runAdapters() resolved for the adapters it calls,
+# NULL outside such a call. Private: a caller cannot set it by passing data.
+buildState <- new.env(parent = emptyenv())
+
+# The resolved corrections for an adapter: those of the runAdapters() build it
+# runs in, or else `corrections` resolved here (every public call checks the
+# table it is given).
+adapterCorrections <- function(corrections, sources, types, caller) {
+  buildState$corrections %||% resolveCorrections(corrections, sources, types, caller)
 }
 
 # The corrections table, checked, with each row's `namespace`, `key` and
@@ -100,10 +114,8 @@ recordNamespaces <- function(keys, sources) {
 # sources; a shipped row is in the build when a source of the build's catalog
 # is in its namespace, and only those rows have their values checked. Rows given
 # by the caller must name sources of the catalog and are all checked. types
-# NULL: the shipped disturbanceTypes registry. A table already resolved (by
-# runAdapters(), for its adapters) is returned as it is.
+# NULL: the shipped disturbanceTypes registry.
 resolveCorrections <- function(corrections, sources, types, caller) {
-  if (isTRUE(attr(corrections, "resolvedCorrections"))) return(corrections)
   fail <- function(...) stop(caller, ": recordCorrections: ", ..., call. = FALSE)
   types <- types %||% registry("disturbanceTypes")
   shipped <- is.null(corrections)
@@ -132,32 +144,33 @@ resolveCorrections <- function(corrections, sources, types, caller) {
   data.table::set(rc, j = "namespace", value = ns)
   data.table::set(rc, j = "key", value = key)
   data.table::set(rc, j = "inBuild", value = inBuild)
-  id <- paste(rc$namespace, rc$sourceID, rc$field, sep = "\r")
-  twice <- id %in% id[duplicated(id)]
+  id <- rc[, c("namespace", "sourceID", "field"), with = FALSE]
+  twice <- duplicated(id) | duplicated(id, fromLast = TRUE)
   if (any(twice)) {
     fail("two corrections of one record and field (one record namespace): ",
          idList(key[twice]))
   }
-  data.table::setattr(rc, "resolvedCorrections", TRUE)
   rc
 }
 
-# Applies the corrections to the attribute rows of an adapter (columns
-# featureID, type, source, sourceID at least). Returns the rows with
-# `corrected`, and `changed`: per field, TRUE where a value changed.
-correctRecords <- function(attr, corrections, sources, types, caller) {
+# Applies resolved corrections `rc` (see resolveCorrections()) to the
+# attribute rows of an adapter (columns featureID, type, source, sourceID at
+# least). Returns the rows with `corrected`, and `changed`: per field, TRUE
+# where a value changed.
+correctRecords <- function(attr, rc, sources, types, caller) {
   fail <- function(...) stop(caller, ": recordCorrections: ", ..., call. = FALSE)
   types <- types %||% registry("disturbanceTypes")
-  rc <- resolveCorrections(corrections, sources, types, caller)
   rc <- rc[rc$inBuild]
   attr <- data.table::copy(data.table::as.data.table(attr))
   if (!"corrected" %in% names(attr)) data.table::set(attr, j = "corrected", value = NA_character_)
   changed <- list()
   if (!nrow(rc) || !nrow(attr)) return(list(attr = attr, changed = changed))
-  rec <- paste(recordNamespaces(attr$source, sources), attr$sourceID, sep = "\r")
+  # Namespace and ID matched as separate values.
+  rec <- data.table::data.table(namespace = recordNamespaces(attr$source, sources),
+                                sourceID = attr$sourceID)
   for (f in correctionFields()) {
     r <- rc[rc$field == f]
-    m <- match(rec, paste(r$namespace, r$sourceID, sep = "\r"))
+    m <- r[rec, on = c("namespace", "sourceID"), which = TRUE, mult = "first"]
     i <- which(!is.na(m))
     if (!length(i)) next
     out <- correctionHandlers[[f]]$apply(attr, i, r$value[m[i]], types, r$key[m[i]], fail)
@@ -187,12 +200,12 @@ typeChanged <- function(cr) cr$changed$type %||% logical(nrow(cr$attr))
 # message for the unused rows. `rc`: from resolveCorrections().
 correctionUsage <- function(features, rc, sources, searched, caller) {
   a <- features$attr
-  rec <- paste(recordNamespaces(a$source, sources), a$sourceID, sep = "\r")
+  ns <- recordNamespaces(a$source, sources)
   done <- a$corrected
   done[is.na(done)] <- ""
   fields <- strsplit(done, "|", fixed = TRUE)
   n <- vapply(seq_len(nrow(rc)), function(k) {
-    on <- which(rec == paste(rc$namespace[k], rc$sourceID[k], sep = "\r"))
+    on <- which(ns == rc$namespace[k] & a$sourceID == rc$sourceID[k])
     sum(vapply(fields[on], function(f) rc$field[k] %in% f, logical(1)))
   }, integer(1))
   inSearch <- rc$inBuild & rc$namespace %in% recordNamespaces(searched, sources)

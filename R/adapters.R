@@ -62,7 +62,7 @@ adaptCLDFFootprint <- function(v, maps = registry("typeMaps"),
                                types = registry("disturbanceTypes"),
                                corrections = NULL) {
   key <- "cldfFootprint"
-  corrections <- resolveCorrections(corrections, sources, types, "adaptCLDFFootprint")
+  corrections <- adapterCorrections(corrections, sources, types, "adaptCLDFFootprint")
   v <- checkLayer(v, "polygons", c("OBJECTID", "T1_FCODE", "T1_SEASON", "T1_ZOI"),
                   "adaptCLDFFootprint")
   d <- terra::values(v)
@@ -203,7 +203,7 @@ ilcAdapt <- function(lines, areas, maps, sources, types, rules, corrections, key
   if (is.null(lines) && is.null(areas)) {
     stop("adaptILC: give at least one of lines and areas", call. = FALSE)
   }
-  corrections <- resolveCorrections(corrections, sources, types, "adaptILC")
+  corrections <- adapterCorrections(corrections, sources, types, "adaptILC")
   if (!is.null(lines)) {
     lines <- checkLayer(lines, "lines", c("UID", "DisturbanceType", "FCODE", "ZOI",
                                           "Priority", "LinearWidth_m", "YearOnLandscape",
@@ -393,7 +393,7 @@ adaptECCC <- function(lines = NULL, polys = NULL, fire = NULL,
   if (is.null(lines) && is.null(polys) && is.null(fire)) {
     stop(caller, ": give at least one of lines, polys and fire", call. = FALSE)
   }
-  corrections <- resolveCorrections(corrections, sources, types, caller)
+  corrections <- adapterCorrections(corrections, sources, types, caller)
   features <- newFeatures()
   human <- function(v, geom, key) {
     v <- checkLayer(v, geom, c(idField, "Class", "HDYR"), caller)
@@ -518,7 +518,7 @@ adaptECCCFireHistory <- function(fire, sources = registry("sources"),
                                  types = registry("disturbanceTypes"), corrections = NULL) {
   caller <- "adaptECCCFireHistory"
   key <- "ecccFireHistory"
-  corrections <- resolveCorrections(corrections, sources, types, caller)
+  corrections <- adapterCorrections(corrections, sources, types, caller)
   v <- checkLayer(fire, "polygons", c(idField, yearField), caller)
   d <- terra::values(v)
   if (!nrow(d)) return(list(features = newFeatures(), overrides = emptyOverrides()))
@@ -603,8 +603,11 @@ runAdapters <- function(layers, sources = registry("sources"), ...,
     stop("runAdapters: layers must be a list named by sourceKey", call. = FALSE)
   }
   a <- sourceAdapters(names(layers), sources)
-  # Checked once for the build, also when every layer is empty.
-  corrections <- resolveCorrections(corrections, sources, dots$types, "runAdapters")
+  # Checked once for the build, also when every layer is empty, and handed to
+  # the adapters privately (see adapterCorrections()).
+  rc <- resolveCorrections(corrections, sources, dots$types, "runAdapters")
+  buildState$corrections <- rc
+  on.exit(buildState$corrections <- NULL, add = TRUE)
   features <- newFeatures()
   overrides <- emptyOverrides()
   funs <- lapply(stats::setNames(nm = unique(a$fun)), getExportedValue,
@@ -624,7 +627,7 @@ runAdapters <- function(layers, sources = registry("sources"), ...,
   }
   validateOverrides(overrides, features)
   list(features = features, overrides = overrides,
-       corrections = correctionUsage(features, corrections, sources, names(layers),
+       corrections = correctionUsage(features, rc, sources, names(layers),
                                      "runAdapters"))
 }
 

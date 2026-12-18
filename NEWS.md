@@ -335,8 +335,8 @@
   unused rows. The table is checked at the start of every adapter call and build, also when
   every layer is empty.
 * A row applies to every feature of its record: its `sourceID` in the sources of one
-  **record namespace**, a new column `recordNamespace` of the sources registry (empty: the
-  source's own key; only a name, so no source of that key need be in the catalog).
+  **record namespace**, a new column `recordNamespace` of the sources registry (empty or blank:
+  the source's own key; only a name, so no source of that key need be in the catalog).
   `ilcLinesAfterECCC` and `ilcAreasAfterECCC` hold the records of `ilcLines` and
   `ilcAreas`, with the same UID. Within one layer an adapter gives an ID one
   feature.

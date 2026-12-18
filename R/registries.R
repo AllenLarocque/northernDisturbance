@@ -68,7 +68,7 @@ registryColumns <- function(name) {
     # fetched (YYYY-MM-DD). Empty for the live layers.
     # recordNamespace: the name of the ID space of the source's records (see
     # ?recordCorrections), shared by sources that hold the same records with
-    # the same ID field; NA is the source's own key. It is only a name: no
+    # the same ID field; NA, empty or blank is the source's own key. It is only a name: no
     # source of that key need be in the table.
     sources = c(sourceKey = chr, url = chr, geometry = chr, licence = chr,
                 jurisdiction = chr, adapter = chr, coverageStart = num,

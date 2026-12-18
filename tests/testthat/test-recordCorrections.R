@@ -181,8 +181,10 @@ test_that("several features of one source record are all corrected", {
   attr <- data.table::data.table(featureID = c("x:1", "x:2", "x:3"),
                                  type = c("remediation", "remediation", "camp"),
                                  source = "ilcAreas", sourceID = c("A1", "A1", "B1"))
-  out <- suppressMessages(northernDisturbance:::correctRecords(
-    attr, rcTable(), registry("sources"), registry("disturbanceTypes"), "test"))
+  src <- registry("sources")
+  types <- registry("disturbanceTypes")
+  rc <- northernDisturbance:::resolveCorrections(rcTable(), src, types, "test")
+  out <- suppressMessages(northernDisturbance:::correctRecords(attr, rc, src, types, "test"))
   expect_identical(out$attr$type, c("mineClosed", "mineClosed", "camp"))
   expect_identical(out$attr$corrected, c("type", "type", NA))
   expect_identical(out$changed$type, c(TRUE, TRUE, FALSE))
@@ -389,4 +391,52 @@ test_that("the corrections are checked in every build, also of empty layers and 
                "not a disturbanceTypes type.*ecccHumanLines / 7 / type = goldMine")
   expect_error(rcRun(list(ecccHumanLines = v), ecccGold, types = NULL),
                "not a disturbanceTypes type.*ecccHumanLines / 7 / type = goldMine")
+})
+
+test_that("the returned corrections table round-trips and carries no internal marker", {
+  v <- rcAreas(c("1002082", "B1"))
+  out <- suppressMessages(runAdapters(list(ilcAreas = v)))
+  expect_null(attr(out$corrections, "resolvedCorrections"))
+  back <- out$corrections[, names(registryColumns("recordCorrections")), with = FALSE]
+  expect_null(attr(back, "resolvedCorrections"))
+  direct <- suppressMessages(adaptILC(areas = v, corrections = back))
+  expect_identical(direct$features$attr$type, c("mineClosed", "remediation"))
+  again <- suppressMessages(runAdapters(list(ilcAreas = v), corrections = back))
+  expect_identical(again$features$attr$type, c("mineClosed", "remediation"))
+  expect_identical(again$corrections$usage, "applied")
+  # A table made by hand is checked at both entry points, whatever it carries.
+  bad <- data.table::copy(back)[, sourceKey := "nowhere"]
+  data.table::setattr(bad, "resolvedCorrections", TRUE)
+  expect_error(suppressMessages(adaptILC(areas = v, corrections = bad)),
+               "unknown sourceKey.*nowhere / 1002082 / type")
+  expect_error(suppressMessages(runAdapters(list(ilcAreas = v), corrections = bad)),
+               "unknown sourceKey.*nowhere / 1002082 / type")
+})
+
+test_that("an empty or blank recordNamespace is the source's own key", {
+  v <- rcAreas(c("1002082", "B1"))
+  for (blank in c("", "  ")) {
+    src <- data.table::copy(registry("sources"))[sourceKey == "ilcAreas", recordNamespace := blank]
+    expect_invisible(validateRegistry("sources", src))
+    out <- suppressMessages(runAdapters(list(ilcAreas = v), sources = src))
+    expect_identical(out$features$attr$type, c("mineClosed", "remediation"), info = blank)
+    expect_identical(out$corrections$usage, "applied", info = blank)
+  }
+})
+
+test_that("namespace and record ID are matched as separate values", {
+  # Pasted together, "A" + "B\rC" and "A\rB" + "C" would be one key.
+  src <- data.table::copy(registry("sources"))
+  src[sourceKey == "ilcAreas", recordNamespace := "A"]
+  src[sourceKey == "ilcAreasAfterECCC", recordNamespace := "A\rB"]
+  newer <- rcAreas(c("C", "D"), on = 2024L)
+  rc <- rcTable("ilcAreas", "B\rC")
+  out <- rcRun(list(ilcAreasAfterECCC = newer), rc, sources = src)
+  expect_identical(out$features$attr$type, c("remediation", "remediation"))
+  expect_identical(out$corrections$nFeatures, 0L)
+  # Nor are two such rows duplicates of each other.
+  two <- rbind(rcTable("ilcAreas", "B\rC"), rcTable("ilcAreasAfterECCC", "C"))
+  out <- rcRun(list(ilcAreasAfterECCC = newer), two, sources = src)
+  expect_identical(out$features$attr$type, c("mineClosed", "remediation"))
+  expect_identical(out$corrections$nFeatures, c(0L, 1L))
 })
