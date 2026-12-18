@@ -333,7 +333,7 @@ test_that("collectMetrics: a child variant inherits its metric", {
   fw <- rbind(registry("frameworks"), data.table::data.table(
     framework = "bathurstCLDF", variant = "wider", parentVariant = "plan",
     metric = NA_character_, bufferRule = "uniform:1000", mergeRule = NA_character_,
-    fireTreatment = NA_character_, specialFun = NA_character_, methodVerified = NA,
+    fireTreatment = NA_character_, specialFun = NA_character_, methodVerified = NA, zoiScale = NA_real_,
     countsInventories = NA_character_, countsOrigins = NA_character_,
     source = NA_character_, evidence = "test"))
   writeRep(root, bath(c(1, 2, 3), 1L, variant = "wider"),
@@ -448,7 +448,7 @@ test_that("annualTiers: the report's eligibility, ladders from the registry, che
   fw <- rbind(registry("frameworks"), data.table::data.table(
     framework = "bathurstCLDF", variant = "wider", parentVariant = "plan",
     metric = NA_character_, bufferRule = "uniform:1000", mergeRule = NA_character_,
-    fireTreatment = NA_character_, specialFun = NA_character_, methodVerified = NA,
+    fireTreatment = NA_character_, specialFun = NA_character_, methodVerified = NA, zoiScale = NA_real_,
     countsInventories = NA_character_, countsOrigins = NA_character_,
     source = NA_character_, evidence = "test"))
   m2 <- rbind(m, mRows(100, 2025L, type = "settlement", metric = "typeContributionKm2"),

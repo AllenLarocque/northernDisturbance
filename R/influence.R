@@ -32,8 +32,9 @@ featuresAtYear <- function(x, year) {
 #'    at the fire year `F` (`fireYear` if set, else `year`). Features not
 #'    present drop out, and the effective type replaces the baseline type in
 #'    every later step.
-#' 2. Rules: [resolveZoiRules()] for `framework`/`variant`, then
-#'    [sampleZoi()] with `seed`. Every type in `x` needs a rule; the call
+#' 2. Rules: [variantZoiRules()] for `framework`/`variant` and `seed`
+#'    ([resolveZoiRules()], one [sampleZoi()] draw, then every width times the
+#'    variant's `zoiScale`). Every type in `x` needs a rule; the call
 #'    stops otherwise, naming the types (features are never dropped silently).
 #'    Features whose status is not in their rule's `countsStatus` are
 #'    dropped: they contribute nothing. A rule whose `countsStatus` is `none`
@@ -51,6 +52,14 @@ featuresAtYear <- function(x, year) {
 #'    not to a parent variant's override). An override applies only while the
 #'    feature's effective type is its baseline type: after a type transition
 #'    the new type's rule applies (with a message counting such overrides).
+#'    The child rule wins: an override inherited from a variant above the one
+#'    whose zoiRules row applies to the type is dropped, with a message
+#'    counting them by type. So a variant that lists no rule of its own for a
+#'    type (a pure scaling variant) keeps the plan's overrides, and one that
+#'    lists its own row replaces them for that type. The chosen width (override
+#'    or rule) is then multiplied by the variant's `zoiScale` (the rule's
+#'    already is), before the footprint half-width is added: a 3000 m override
+#'    under a `zoiScale` of 0.5 buffers a line by 1500 m plus its half-width.
 #' 4. Footprint: a polygon as it is (invalid geometries, such as a
 #'    self-intersecting "bowtie", are first repaired with
 #'    [terra::makeValid()], which keeps the polygon parts, with a message
@@ -98,8 +107,9 @@ featuresAtYear <- function(x, year) {
 #' * `bufferRule` `uniform:<M>`: lines and points are buffered from their
 #'   centreline by the zone width alone, with no footprint width, so `widthM`
 #'   and `defaultWidthM` are not needed. The effective zone width (rule or
-#'   override) of every counting human feature must equal M, and of every fire
-#'   feature 0, or the call stops.
+#'   override, scaled) of every counting human feature must equal M times the
+#'   variant's `zoiScale` (1000 m for `uniform:500` under a scale of 2), and of
+#'   every fire feature 0, or the call stops.
 #' * `mergeRule` `unionFire`: precedence is applied among fire types and among
 #'   the other types separately, so fire zones keep their full area and may
 #'   overlap human zones; [unitMetrics()] takes the union.
@@ -158,7 +168,8 @@ featuresAtYear <- function(x, year) {
 #'   area left, ordered by precedence, with columns `type`, `priority` (the
 #'   rule's), `zoiUsedM` (the rule's sampled width, even where per-feature
 #'   overrides differ) and `area_m2` (planar area). With no counting features
-#'   it has 0 rows and the same columns.
+#'   it has 0 rows and the same columns. `zoiUsedM` is scaled by the variant's
+#'   `zoiScale`.
 #' @export
 buildInfluence <- function(x, rules = registry("zoiRules"), overrides = NULL,
                            framework, variant, seed = 1L,
@@ -265,7 +276,11 @@ countedFeatures <- function(x, rules, overrides, framework, variant, seed, types
                     fireTreatment = fw$fireTreatment,
                     allowProvisionalFire = allowProvisionalFire)
   }
-  r <- sampleZoi(resolveZoiRules(framework, variant, rules, frameworks), seed)
+  # Sampled once per seed on the unscaled range, then scaled by the variant's
+  # zoiScale (see variantZoiRules()).
+  r <- variantZoiRules(framework, variant, seed, rules, frameworks)
+  zoiScale <- r$zoiScale[1L]
+  if (!nrow(r)) zoiScale <- fw$zoiScale
   groupOf <- function(type) types$metricGroup[match(type, types$type)]
   # A type closed by definition (inUse FALSE) reads inactive or recovered, so a
   # rule that counts neither can never count it (`none` says so on purpose). Checked on every rule of the
@@ -371,6 +386,20 @@ countedFeatures <- function(x, rules, overrides, framework, variant, seed, types
   # Overrides for exactly this framework and variant, for features in x.
   chain <- variantChain(framework, variant, frameworks)
   ovr <- matchOverrides(overrides, x, a$featureID, framework, chain, fail)
+  # The child rule wins: an override inherited from a variant above the one
+  # whose zoiRules row applies to the feature's type is dropped.
+  inherited <- !is.na(ovr$variant) &
+    match(ovr$variant, chain) > match(r$variant[ri], chain) &
+    (!is.na(ovr$zoiM) | !is.na(ovr$priority))
+  if (any(inherited)) {
+    n <- table(a$type[inherited])
+    message("buildInfluence: ", sum(inherited), " inherited feature override(s) dropped: ",
+            "a variant below the override's in the chain of ", variant, " has its own ",
+            "zoiRules row for their type, so the child rule wins, by type: ", paste0(names(n), " (", n, ")", collapse = ", "),
+            " (featureIDs ", idList(a$featureID[inherited]), ")")
+    ovr$zoiM[inherited] <- NA_real_
+    ovr$priority[inherited] <- NA_real_
+  }
   # A feature override is for the feature as loaded: after a type transition
   # the new type's rule applies.
   moved <- (!is.na(ovr$zoiM) | !is.na(ovr$priority)) & a$type != baseType
@@ -381,18 +410,22 @@ countedFeatures <- function(x, rules, overrides, framework, variant, seed, types
     ovr$zoiM[moved] <- NA_real_
     ovr$priority[moved] <- NA_real_
   }
-  zoi <- ifelse(is.na(ovr$zoiM), r$zoiUsedM[ri], ovr$zoiM)
+  # The rule's width is already scaled; an override is scaled here, after it
+  # is chosen and before the footprint half-width is added.
+  zoi <- ifelse(is.na(ovr$zoiM), r$zoiUsedM[ri], ovr$zoiM * zoiScale)
   zoi[is.na(zoi)] <- 0
   rulePriority <- as.double(r$priority[ri])
   uniform <- isTRUE(grepl("^uniform:", fw$bufferRule))
   if (uniform) {
     # Every counting human feature's effective distance (rule or override) is
-    # M; fire's is 0.
-    m <- as.double(sub("^uniform:", "", fw$bufferRule))
+    # M times the variant's zoiScale; fire's is 0.
+    m <- as.double(sub("^uniform:", "", fw$bufferRule)) * zoiScale
     want <- ifelse(groupOf(a$type) %in% "fire", 0, m)
     off <- abs(zoi - want) > 1e-9
     if (any(off)) {
-      fail("bufferRule ", fw$bufferRule, ": zone widths must be ", m, " m for human ",
+      fail("bufferRule ", fw$bufferRule,
+           if (zoiScale != 1) paste0(" with zoiScale ", zoiScale),
+           ": zone widths must be ", m, " m for human ",
            "features and 0 for fire, but features ", idList(a$featureID[off]),
            " (types ", idList(unique(a$type[off])), ") have ",
            idList(zoi[off]), " m (rule or override); make zoiM equal M, or drop the override")
@@ -572,12 +605,13 @@ repairGeoms <- function(g, set, d, quadsegs, fail, caller = "buildInfluence") {
        zones = if (length(zones)) do.call(rbind, zones))
 }
 
-# Override zoiM and priority per featureID (NA where none), from the rows of
+# Override zoiM, priority and variant per featureID (NA where none), from the rows of
 # framework whose variant is in chain and whose features are in x; per
 # featureID the row of the earliest (most specific) variant in chain wins.
 matchOverrides <- function(overrides, x, featureID, framework, chain, fail) {
   none <- list(zoiM = rep(NA_real_, length(featureID)),
-               priority = rep(NA_real_, length(featureID)))
+               priority = rep(NA_real_, length(featureID)),
+               variant = rep(NA_character_, length(featureID)))
   if (is.null(overrides) || !nrow(overrides)) return(none)
   need <- c("featureID", "framework", "variant")
   if (!all(need %in% names(overrides))) {
@@ -591,7 +625,8 @@ matchOverrides <- function(overrides, x, featureID, framework, chain, fail) {
   o <- o[order(match(o$variant, chain)), , drop = FALSE]
   o <- o[!duplicated(o$featureID), , drop = FALSE]
   m <- match(featureID, o$featureID)
-  list(zoiM = as.double(o$zoiM[m]), priority = as.double(o$priority[m]))
+  list(zoiM = as.double(o$zoiM[m]), priority = as.double(o$priority[m]),
+       variant = as.character(o$variant[m]))
 }
 
 # A 0-row result of buildInfluence().
