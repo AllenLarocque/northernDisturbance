@@ -38,7 +38,7 @@ nt1Units <- function(fu = registry("frameworkUnits")) {
   rbind(one("ecccBoreal", "nt1Range", "NT1"), one("ecccBoreal", "nt1Regions", regions),
         one("gnwtBoreal2019", "nt1Regions", regions))
 }
-tierOf <- function(unit, metric, value) {
+gnwtTier <- function(unit, metric, value) {
   assignTier(gnwtRows(unit, metric, value), units = nt1Units())$tier
 }
 
@@ -157,7 +157,7 @@ test_that("human tiers: each side of every bound and the exact bound", {
     up <- table1$tier2Upper[i]
     # '< lo', 'lo - up', '> up': both bounds are in Tier 2.
     expect_identical(
-      tierOf(u, "humanDisturbedPct", c(0, lo - 0.01, lo, lo + 0.01, up - 0.01, up, up + 0.01, 100)),
+      gnwtTier(u, "humanDisturbedPct", c(0, lo - 0.01, lo, lo + 0.01, up - 0.01, up, up + 0.01, 100)),
       c("Tier 1", "Tier 1", "Tier 2", "Tier 2", "Tier 2", "Tier 2", "Tier 3", "Tier 3"),
       info = u)
   }
@@ -167,14 +167,14 @@ test_that("total limit: equality and 0.01 either side", {
   for (i in seq_len(nrow(table1))) {
     u <- table1$unit[i]
     lim <- table1$limit[i]
-    expect_identical(tierOf(u, "totalDisturbedPct", c(0, lim - 0.01, lim, lim + 0.01, 100)),
+    expect_identical(gnwtTier(u, "totalDisturbedPct", c(0, lim - 0.01, lim, lim + 0.01, 100)),
                      c("Within limit", "Within limit", "At or over limit", "At or over limit",
                        "At or over limit"), info = u)
   }
 })
 
 test_that("the document's own current values get the tiers it prints (Table 1)", {
-  expect_identical(tierOf(table1$unit, "humanDisturbedPct", table1$currentPct),
+  expect_identical(gnwtTier(table1$unit, "humanDisturbedPct", table1$currentPct),
                    table1$currentTier)
 })
 

@@ -355,3 +355,22 @@
   their layers.**
 * First correction: ILC area 1002082, the Tundra Gold Mine site, is `mineClosed`, not
   `remediation` (CLDF App. B puts past mine sites under remediation in MINE_PAST).
+* Threshold crossings across replicates:
+  * `tierOf(value, ladder)` is the one boundary evaluator: the tier of each value on the
+    thresholds of one framework, unit and metric, honouring `upperInclusive`.
+    `assignTier()` now calls it (same tiers and messages as before).
+  * `collectMetrics(dir, scenario, expected)` reads the `frameworkMetrics.csv` and
+    `manifest.csv` of each replicate `<dir>/<scenario>/r<k>/` and lists every replicate as
+    `complete`, `failed` (not run, no `DONE`, a missing or malformed file, or refused by a
+    caller's `check`), `stale` (its manifest differs from `expected`, field by field) or
+    `unexpected`. Only complete replicates contribute metrics. The call stops unless their
+    required rows (`type` `NA`) form the complete grid year x unit x framework/variant x
+    metric with one row each, and their contribution rows are unique on the full key with
+    the `type`. With `fireTreatment` `none` the fire and total percent rows are dropped.
+  * `annualTiers()`, `tierCrossings()`, `crossingSummary()` and `tierOccupancy()`: the tier
+    of every forecast value (ladders from the thresholds registry, checked against the
+    run's own tiers), the first year each replicate reaches each tier (a jump crosses
+    every tier between), the share of the replicates at risk that ever crossed and the
+    share at or above in each year (`NA`, never 0, when no replicate is at risk), and the
+    share in each tier per year. These are shares of replicates, not probabilities.
+    `forecastCoverage` is optional (`NA` when not given) until the coverage table exists.
