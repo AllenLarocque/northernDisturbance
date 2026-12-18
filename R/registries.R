@@ -18,7 +18,8 @@ registryKeys <- function() {
     zoiRules = c("type", "framework", "variant"),
     frameworks = c("framework", "variant"),
     thresholds = c("framework", "unit", "metric", "tier"),
-    generatorMaps = c("type", "geometry")
+    generatorMaps = c("type", "geometry"),
+    recordCorrections = c("sourceKey", "sourceID", "field")
   )
 }
 
@@ -65,10 +66,15 @@ registryColumns <- function(name) {
     # checksum, accessed: for a source read once by a person, such as a plan
     # document (no adapter): the SHA-256 of the file read and the date it was
     # fetched (YYYY-MM-DD). Empty for the live layers.
+    # recordNamespace: the name of the ID space of the source's records (see
+    # ?recordCorrections), shared by sources that hold the same records with
+    # the same ID field; NA, empty or blank is the source's own key. It is only a name: no
+    # source of that key need be in the table.
     sources = c(sourceKey = chr, url = chr, geometry = chr, licence = chr,
                 jurisdiction = chr, adapter = chr, coverageStart = num,
                 coverageEnd = num, fireKind = chr, inventory = chr,
-                coverageGroup = chr, checksum = chr, accessed = chr),
+                coverageGroup = chr, checksum = chr, accessed = chr,
+                recordNamespace = chr),
     # defersToCodeClass: for a label that can sit on a coded feature (a bridge),
     # the disturbanceTypes class(es), "|"-separated, whose code type wins over
     # the label's type (see adaptILC()).
@@ -110,7 +116,11 @@ registryColumns <- function(name) {
     # `polygons`) only. `simulatable`: the out direction may assign this type to
     # features the generator makes in that class (see disturbanceListToFeatures()).
     generatorMaps = c(type = chr, geometry = chr, dataName = chr, dataClass = chr,
-                      simulatable = "logical")
+                      simulatable = "logical"),
+    # A correction of one source record (see ?recordCorrections): the
+    # record `sourceID` of source `sourceKey` (as the adapter stores them), the
+    # `field` corrected (one of correctionFields()) and its new `value`.
+    recordCorrections = c(sourceKey = chr, sourceID = chr, field = chr, value = chr)
   )
   c(cols, source = chr, evidence = chr)
 }
@@ -283,6 +293,8 @@ keyString <- function(dt, keys) {
 #'   `frameworks`, a `bufferRule` that is not `byType` or `uniform:<M>`, a `mergeRule` that is
 #'   not `unionPrecedence` or `unionFire`, a `fireTreatment` that is not `separate` or `merged:<N>`
 #'   (N a whole number of years, 1 to 200), and, for
+#'   `recordCorrections`, a `field` that is not one of [correctionFields()] or a
+#'   missing `value`, and, for
 #'   `disturbanceTypes`, a `recoveryRule` that [parseRecoveryRule()] rejects, an
 #'   `operatingLife` that [parseOperatingLife()] rejects or whose new type is
 #'   not a type of the table, a missing `inUse`, or a
@@ -408,6 +420,15 @@ validateRegistry <- function(name, dt, unitSets = NULL, .partial = FALSE) {
              idList(paste0(key[bad], " = ", dt[[col]][bad])))
       }
     }
+  }
+  if (name == "recordCorrections") {
+    bad <- !dt$field %in% correctionFields()
+    if (any(bad)) {
+      fail("field must be one of ", paste(correctionFields(), collapse = ", "), ": ",
+           idList(key[bad]))
+    }
+    bad <- isMissing(dt$value)
+    if (any(bad)) fail("value is missing: ", idList(key[bad]))
   }
   if (name == "typeMaps" && any(!is.na(dt$defersToCodeClass))) {
     # Checked against the shipped disturbanceTypes registry.

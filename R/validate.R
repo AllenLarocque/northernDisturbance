@@ -7,7 +7,8 @@
 #' Rules: the object structure; the attribute columns and their classes; a
 #' non-empty, unique `featureID`; `status` in [statusLevels()]; `season` in
 #' [seasonLevels()] or `NA`; `yearBasis` `onset`, `detection`, `vintage` or
-#' `NA`; `yearOff` not before `yearOn`; each geometry set in `ESRI:102002`, of
+#' `NA`; `corrected` `NA` or `"|"`-separated values of [correctionFields()];
+#' `yearOff` not before `yearOn`; each geometry set in `ESRI:102002`, of
 #' its own geometry type, with a single `featureID` column and no empty
 #' geometry; every attribute row has exactly one geometry and every geometry
 #' has an attribute row; the transitions table (see [transitionColumns()]):
@@ -30,7 +31,8 @@
 #'
 #' @param x A `disturbanceFeatures` object in the current schema. This check is
 #'   strict: an object of an older schema (no `transitions`, a stored
-#'   `recovery` column, or no `yearBasis`) fails it unless `upgrade` is `TRUE`.
+#'   `recovery` column, or no `yearBasis` or `corrected`) fails it unless
+#'   `upgrade` is `TRUE`.
 #'   The package's readers ([statusAt()], [buildInfluence()], [queryFeatures()]
 #'   and the other accessors) bring such an object up to date when they read
 #'   it, with the same stop on rows stored recovered by the old ageing.
@@ -42,7 +44,7 @@
 #'   the effective registry when the project adds or changes types.
 #' @param upgrade `TRUE` to bring an object of an older schema to the current
 #'   one first: an empty transitions table is added, the `recovery` column is
-#'   dropped and a missing `yearBasis` becomes `NA`. A row with status
+#'   dropped and a missing `yearBasis` or `corrected` becomes `NA`. A row with status
 #'   `recovered` and a `yearOff` (written by the old `ageFeatures()`, so not
 #'   an observed removal) stops the call, naming the features: rebuild them
 #'   from source.
@@ -67,9 +69,10 @@ validateFeatures <- function(x, types = NULL, upgrade = FALSE) {
   if (!data.table::is.data.table(a)) fail("structure: attr is not a data.table")
 
   cols <- featureColumns()
-  if (is.null(x$transitions) || "recovery" %in% names(a) || !"yearBasis" %in% names(a)) {
-    fail("schema: an object of an older schema (no transitions table, a stored recovery ",
-         "column, or no yearBasis); pass upgrade = TRUE to bring it to the current schema")
+  if (is.null(x$transitions) || "recovery" %in% names(a) || !all(addedColumns %in% names(a))) {
+    fail(paste0("schema: an object of an older schema (no transitions table, a stored ",
+                "recovery column, or no ", paste(addedColumns, collapse = " or "),
+                "); pass upgrade = TRUE to bring it to the current schema"))
   }
   if (!identical(names(a), names(cols))) {
     fail(paste0("columns: attr columns must be, in order: ",
@@ -104,6 +107,13 @@ validateFeatures <- function(x, types = NULL, upgrade = FALSE) {
   if (any(bad)) {
     fail(paste0("yearBasis must be NA or one of ",
                 paste(yearBasisLevels(), collapse = ", ")), id[bad])
+  }
+  bad <- !is.na(a$corrected) & !vapply(strsplit(a$corrected, "|", fixed = TRUE), function(f) {
+    length(f) > 0L && all(f %in% correctionFields())
+  }, logical(1))
+  if (any(bad)) {
+    fail(paste0("corrected must be NA or \"|\"-separated values of ",
+                paste(correctionFields(), collapse = ", ")), id[bad])
   }
   bad <- !is.na(a$yearOn) & !is.na(a$yearOff) & a$yearOff < a$yearOn
   if (any(bad)) fail("yearOff is before yearOn", id[bad])
