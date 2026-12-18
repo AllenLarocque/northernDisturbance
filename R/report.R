@@ -371,14 +371,17 @@ hypotheticalTier <- function(dt, thresholds = registry("thresholds"),
   out <- rep(NA_character_, nrow(dt))
   if (!nrow(dt)) return(out)
   validateRegistry("frameworks", frameworks)
-  pairs <- unique(data.frame(framework = dt$framework, variant = dt$variant,
-                             stringsAsFactors = FALSE))
-  pairs <- pairs[pairs$variant != "plan", , drop = FALSE]
+  # Joined on the two key columns, never on a pasted key.
+  key <- data.table::data.table(framework = as.character(dt$framework),
+                                variant = as.character(dt$variant))
+  pairs <- unique(key)
+  pairs <- pairs[pairs$variant != "plan"]
   underPlan <- vapply(seq_len(nrow(pairs)), function(i) {
     "plan" %in% variantChain(pairs$framework[i], pairs$variant[i], frameworks)
   }, logical(1))
-  keep <- paste(pairs$framework, pairs$variant)[underPlan]
-  rows <- which(paste(dt$framework, dt$variant) %in% keep)
+  pairs <- pairs[underPlan]
+  rows <- which(!is.na(pairs[key, on = c("framework", "variant"), which = TRUE,
+                             mult = "first"]))
   if (!length(rows)) return(out)
   asPlan <- data.table::copy(data.table::as.data.table(dt)[rows])
   data.table::set(asPlan, j = "variant", value = "plan")

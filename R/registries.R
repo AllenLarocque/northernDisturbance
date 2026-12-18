@@ -150,7 +150,8 @@ checkRegistryName <- function(name, caller) {
 #' present is taken as given for every row of that table, `NA` included (so
 #' an override table that lists `recoveryRule` with `NA` clears it on all its
 #' rows). A row whose key is not in the shipped registry is a new row and the
-#' table must carry every column.
+#' table must carry every column, except `frameworks` `zoiScale`: a new row may
+#' omit it and then takes 1, so tables written before the column still work.
 #'
 #' @param name A registry name, one of `names(registryKeys())`.
 #' @param overrides Optional `data.frame` with the key columns and any of the
@@ -210,6 +211,10 @@ asColumnClass <- function(col, cl) {
   col
 }
 
+# Defaults, per registry, of columns a new override row may omit (see
+# applyOverrides()).
+newRowDefaults <- list(frameworks = list(zoiScale = 1))
+
 # Replaces rows of dt that share a key with a row of ov; appends the rest.
 # ov may be partial: key columns are required; a column absent from ov is
 # taken from the row of dt with the same key; a column present is taken as
@@ -244,8 +249,16 @@ applyOverrides <- function(name, dt, ov, unitSets = NULL) {
          idList(keyString(ov, keys)[dupKey]))
   }
   m <- dt[ov[, keys, with = FALSE], on = keys, which = TRUE, mult = "first"]
-  absent <- setdiff(names(cols), names(ov))
   fresh <- is.na(m)
+  # Columns added after a registry's first release: a new row that omits one
+  # takes its default (tables written before the column keep working); an
+  # existing row takes the shipped value, as for any absent column.
+  for (nm in setdiff(names(newRowDefaults[[name]]), names(ov))) {
+    v <- asColumnClass(dt[[nm]][m], cols[[nm]])
+    v[fresh] <- newRowDefaults[[name]][[nm]]
+    data.table::set(ov, j = nm, value = v)
+  }
+  absent <- setdiff(names(cols), names(ov))
   if (length(absent) && any(fresh)) {
     fail("a new row (", idList(keyString(ov, keys)[fresh]), ") needs every column; ",
          "columns missing from the override table: ", idList(absent))

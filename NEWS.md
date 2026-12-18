@@ -400,7 +400,8 @@
 * Zone-of-influence sensitivity:
   * The frameworks registry has a column `zoiScale`, the variant's own factor on every
     zone width (never inherited; empty is 1; it must be a finite number above 0).
-    `frameworkMethod()` returns it.
+    `frameworkMethod()` returns it. A new override row may omit it and gets 1, so
+    custom tables written before the column still work.
   * New shipped variants `zoiHalf` (0.5) and `zoiDouble` (2) of `bathurstCLDF` and
     `ecccBoreal`, children of `plan` with `methodVerified` `FALSE` and no zoiRules rows
     of their own. Half and double are arbitrary bounds for a sensitivity check, not a
@@ -412,7 +413,9 @@
   * `buildInfluence()` scales the chosen width (feature override or rule) before adding
     the footprint half-width: a 3000 m override under `zoiHalf` buffers a line by 1500 m
     plus its half-width. Under `uniform:<M>` the widths must equal M times the scale (an
-    ECCC line gets 1000 m under `zoiDouble`); fire stays 0. `zoiUsedM` in the result is
+    ECCC line gets 1000 m under `zoiDouble`); fire stays 0. Such frameworks take fixed
+    widths only: a ranged rule of a counting type stops the call, before overrides
+    are applied, so an override cannot stand in for a draw. `zoiUsedM` in the result is
     the scaled width.
   * Precedence of feature overrides: the child rule wins. An override inherited from a
     variant above the one whose zoiRules row applies to the feature's type is dropped,
@@ -421,4 +424,5 @@
   * `hypotheticalTier()` gives, for rows of a variant under `plan`, the tier the same row
     would get on the plan's ladder through `assignTier()` (same eligibility and
     boundaries); `NA` for plan rows, ineligible rows and variants outside the plan's
-    chain. `tier` itself stays `NA` for every variant.
+    chain; framework and variant are matched as two columns. `tier` itself stays `NA`
+    for every variant.

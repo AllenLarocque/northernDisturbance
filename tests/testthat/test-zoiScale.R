@@ -232,3 +232,54 @@ test_that("variant rows are never tiered; hypotheticalTier reads the plan ladder
   expect_identical(hypotheticalTier(r[0]), character(0))
   expect_error(hypotheticalTier(r[, -"tier"]), "columns")
 })
+
+# ---- fix round 1 ----
+
+test_that("ECCC (uniform) stops on a ranged rule, even where an override gives the distance", {
+  x <- ecccX()
+  ranged <- function(maxM) registry("zoiRules", overrides = data.frame(
+    type = "allSeasonRoad", framework = "ecccBoreal", variant = "plan", zoiM = 500,
+    zoiMaxM = maxM))
+  ok <- data.frame(featureID = "h1", framework = "ecccBoreal", variant = "plan", zoiM = 500,
+                   priority = NA_real_, source = NA_character_, evidence = "test")
+  expect_error(ecccZ("zoiDouble", x, rules = ranged(800), overrides = ok, seed = 341L),
+               "fixed zone widths.*allSeasonRoad")
+  expect_error(ecccZ("plan", x, rules = ranged(500 + 1e-10)), "fixed zone widths.*allSeasonRoad")
+  # A range of zero width (zoiMaxM equal to zoiM) is a fixed width.
+  expect_no_error(ecccZ("zoiDouble", x, rules = ranged(500)))
+})
+
+test_that("hypotheticalTier matches framework and variant as two columns", {
+  fw <- registry("frameworks", overrides = data.frame(
+    framework = c("bathurstCLDF", "bathurstCLDF special"), variant = c("special test", "test"),
+    parentVariant = c("plan", NA), metric = c(NA, "areaUnionKm2"), bufferRule = c(NA, "byType"),
+    mergeRule = c(NA, "unionPrecedence"), fireTreatment = c(NA, "separate"),
+    specialFun = NA_character_, methodVerified = FALSE, zoiScale = 1,
+    countsInventories = NA_character_, countsOrigins = NA_character_,
+    source = NA_character_, evidence = "test"))
+  r <- rbind(zsRows("bathurstCLDF", "special test", "Area 2", "totalDisturbanceKm2", 6606, "km2"),
+             zsRows("bathurstCLDF special", "test", "Area 2", "totalDisturbanceKm2", 6606, "km2"))
+  expect_identical(hypotheticalTier(r, frameworks = fw), c("Cautionary", NA))
+})
+
+test_that("a new frameworks override row without zoiScale (an older table) gets 1", {
+  old <- data.frame(
+    framework = "bathurstCLDF", variant = "legacy", parentVariant = "plan",
+    metric = "areaUnionKm2", bufferRule = "byType", mergeRule = "unionPrecedence",
+    fireTreatment = "separate", specialFun = NA_character_, methodVerified = FALSE,
+    countsInventories = "cldf2019|ilc", countsOrigins = "simulated|scenario",
+    source = NA_character_, evidence = "test")
+  fw <- registry("frameworks", overrides = old)
+  expect_identical(fw$zoiScale[fw$variant == "legacy"], 1)
+  expect_identical(frameworkMethod("bathurstCLDF", "legacy", fw)$zoiScale, 1)
+  # An existing row keeps its own value when the column is omitted.
+  fw <- registry("frameworks", overrides = data.frame(
+    framework = "bathurstCLDF", variant = "zoiHalf", evidence = "edited"))
+  expect_identical(fw$zoiScale[fw$variant == "zoiHalf" & fw$framework == "bathurstCLDF"], 0.5)
+  # Another missing column still stops a new row.
+  expect_error(registry("frameworks", overrides = old[, names(old) != "metric"]),
+               "needs every column.*metric")
+  # An explicit value is validated.
+  old$zoiScale <- -2
+  expect_error(registry("frameworks", overrides = old), "zoiScale must be a finite number above 0")
+})

@@ -106,7 +106,10 @@ featuresAtYear <- function(x, year) {
 #'   [parseFireTreatment()]).
 #' * `bufferRule` `uniform:<M>`: lines and points are buffered from their
 #'   centreline by the zone width alone, with no footprint width, so `widthM`
-#'   and `defaultWidthM` are not needed. The effective zone width (rule or
+#'   and `defaultWidthM` are not needed. The zoiRules of the counting types
+#'   must be fixed widths: a ranged rule (`zoiMaxM` other than `zoiM`) stops
+#'   the call, even where a feature override gives the expected distance. The
+#'   effective zone width (rule or
 #'   override, scaled) of every counting human feature must equal M times the
 #'   variant's `zoiScale` (1000 m for `uniform:500` under a scale of 2), and of
 #'   every fire feature 0, or the call stops.
@@ -383,6 +386,18 @@ countedFeatures <- function(x, rules, overrides, framework, variant, seed, types
   if (!nrow(a)) return(counted())
   ri <- match(a$type, r$type)
 
+  uniform <- isTRUE(grepl("^uniform:", fw$bufferRule))
+  if (uniform) {
+    # Fixed widths only: checked on the rules, before any override can stand in
+    # for the draw. Any range (zoiMaxM other than zoiM) stops, with no tolerance.
+    rng <- !is.na(r$zoiMaxM[ri]) & r$zoiMaxM[ri] != r$zoiM[ri]
+    if (any(rng)) {
+      fail("bufferRule ", fw$bufferRule, " needs fixed zone widths, but the zoiRules of types ",
+           idList(unique(a$type[rng])), " (framework ", framework, ", variant ", variant,
+           ") are ranged (zoiMaxM differs from zoiM); give them zoiMaxM empty or equal to zoiM")
+    }
+  }
+
   # Overrides for exactly this framework and variant, for features in x.
   chain <- variantChain(framework, variant, frameworks)
   ovr <- matchOverrides(overrides, x, a$featureID, framework, chain, fail)
@@ -415,7 +430,6 @@ countedFeatures <- function(x, rules, overrides, framework, variant, seed, types
   zoi <- ifelse(is.na(ovr$zoiM), r$zoiUsedM[ri], ovr$zoiM * zoiScale)
   zoi[is.na(zoi)] <- 0
   rulePriority <- as.double(r$priority[ri])
-  uniform <- isTRUE(grepl("^uniform:", fw$bufferRule))
   if (uniform) {
     # Every counting human feature's effective distance (rule or override) is
     # M times the variant's zoiScale; fire's is 0.
