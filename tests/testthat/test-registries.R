@@ -2,10 +2,11 @@
 chainFrameworks <- function(parents = c(plan = NA, b = "plan", c = "b")) {
   data.table::data.table(
     framework = "fw", variant = names(parents), parentVariant = unname(parents),
-    unitsSource = "units", unitField = "unit", metric = "areaUnionKm2",
+    metric = "areaUnionKm2",
     bufferRule = "byType", mergeRule = "unionPrecedence", fireTreatment = "separate",
-    specialFun = NA_character_, calibrated = TRUE, source = NA_character_,
-    evidence = "test fixture"
+    specialFun = NA_character_, methodVerified = TRUE,
+    countsInventories = NA_character_, countsOrigins = NA_character_,
+    source = NA_character_, evidence = "test fixture"
   )
 }
 chainRules <- function() {
@@ -19,9 +20,9 @@ chainRules <- function() {
 
 test_that("registryKeys() names every registry and its key columns", {
   k <- registryKeys()
-  expect_setequal(names(k), c("studyAreas", "herds", "sources", "typeMaps",
+  expect_setequal(names(k), c("studyAreas", "unitSets", "frameworkUnits", "herds", "sources", "typeMaps",
                               "disturbanceTypes", "zoiRules", "frameworks",
-                              "thresholds"))
+                              "thresholds", "generatorMaps"))
   expect_identical(k$zoiRules, c("type", "framework", "variant"))
   expect_identical(k$frameworks, c("framework", "variant"))
 })
@@ -38,9 +39,12 @@ test_that("every registry CSV loads, is typed, and validates", {
   }
 })
 
-test_that("header-only registries are 0-row tables with the right classes", {
+test_that("a header-only registry file reads as a 0-row table with the right classes", {
   for (nm in c("typeMaps", "disturbanceTypes", "zoiRules", "thresholds")) {
-    dt <- registry(nm)
+    f <- tempfile(fileext = ".csv")
+    writeLines(paste(names(registryColumns(nm)), collapse = ","), f)
+    dt <- readRegistryFile(nm, f)
+    unlink(f)
     expect_identical(nrow(dt), 0L, info = nm)
     expect_identical(vapply(dt, function(col) class(col)[1], ""),
                      registryColumns(nm), info = nm)
@@ -49,24 +53,34 @@ test_that("header-only registries are 0-row tables with the right classes", {
 
 test_that("seeded rows hold the agreed values, with NA for empty fields", {
   sa <- registry("studyAreas")
-  expect_identical(sa$studyArea, "bathurstRAA")
-  expect_identical(sa$crs, "ESRI:102002")
-  expect_identical(sa$resM, 250)
+  expect_setequal(sa$studyArea, c("bathurstRAA", "nt1Boreal"))
+  expect_identical(sa[studyArea == "bathurstRAA"]$crs, "ESRI:102002")
+  expect_identical(sa[studyArea == "bathurstRAA"]$resM, 250)
 
   fw <- registry("frameworks")
   row <- fw[framework == "bathurstCLDF" & variant == "plan"]
   expect_identical(nrow(row), 1L)
   expect_true(is.na(row$parentVariant))
   expect_true(is.na(row$specialFun))
-  expect_identical(row$calibrated, TRUE)
+  expect_identical(row$methodVerified, TRUE)
+  expect_match(row$source, "ISBN 978-0-7708-0267-7")
+  expect_match(row$evidence, "Appendix B")
+  expect_no_match(row$evidence, "FALSE|TODO|Assumption")
+  # App. B names storage, not fuel storage: the mapping is the package's.
+  expect_match(row$evidence, "[Ff]uel storage.*by analogy")
   expect_identical(row$metric, "areaUnionKm2")
 
   src <- registry("sources")
   expect_setequal(src$sourceKey, c("cldfRAA", "cldfFootprint", "cldfTotal",
-                                   "ilcLines", "ilcAreas"))
+                                   "ilcLines", "ilcAreas", "ecccNT1Range",
+                                   "ecccNT1Regions", "ecccHumanLines", "ecccHumanPolys",
+                                   "ilcLinesAfterECCC", "ilcAreasAfterECCC",
+                                   "ecccFire40", "ecccFireHistory",
+                                   "gnwt2019Framework"))
   expect_true(all(is.na(src$licence)))
+  # The framework is a document (see test-gnwt2019.R); the others are GNWT layers.
   expect_true(all(startsWith(
-    src$url, "https://www.apps.geomatics.gov.nt.ca/arcgis/rest/services/GNWT/")))
+    src[sourceKey != "gnwt2019Framework"]$url, "https://www.apps.geomatics.gov.nt.ca/arcgis/rest/services/GNWT/")))
   expect_identical(src[sourceKey == "ilcLines"]$url, paste0(
     "https://www.apps.geomatics.gov.nt.ca/arcgis/rest/services/GNWT/",
     "Environment_LCC/MapServer/213"))
@@ -79,15 +93,15 @@ test_that("seeded rows hold the agreed values, with NA for empty fields", {
 test_that("overrides replace a keyed row and append a new one", {
   ov <- data.table::data.table(
     studyArea = c("bathurstRAA", "testArea"), jurisdiction = c("NT", "YT"),
-    unitsSource = "cldfRAA", unitField = "RAA", crs = "ESRI:102002",
+    extentSource = "cldfRAA", unitSets = "cldfRAA", crs = "ESRI:102002",
     resM = c(100, 30), source = NA_character_, evidence = "test override"
   )
   dt <- registry("studyAreas", overrides = ov)
-  expect_identical(nrow(dt), 2L)
+  expect_identical(nrow(dt), 3L)
   expect_identical(dt[studyArea == "bathurstRAA"]$resM, 100)
   expect_identical(dt[studyArea == "testArea"]$jurisdiction, "YT")
   # The shipped registry is not changed.
-  expect_identical(registry("studyAreas")$resM, 250)
+  expect_identical(registry("studyAreas")[studyArea == "bathurstRAA"]$resM, 250)
 })
 
 test_that("overrides with wrong columns error", {
@@ -163,10 +177,49 @@ test_that("resolveZoiRules: the most specific variant wins per type", {
   expect_identical(nrow(res2), 3L)
 })
 
-test_that("resolveZoiRules on the empty seeded registry gives 0 rows", {
+test_that("resolveZoiRules and variantChain filter by framework (regression)", {
+  # Inside `[.data.table`, a bare `framework` is the column, so a filter
+  # written `r[r$framework == framework]` kept every framework.
+  fw <- chainFrameworks()
+  rules <- chainRules()
+  other <- data.table::data.table(
+    type = c("road", "only"), framework = "other", variant = c("c", "plan"),
+    zoiM = c(9999, 1), zoiMaxM = NA_real_, priority = c(9, 9),
+    countsStatus = "active|inactive", source = NA_character_, evidence = "test fixture"
+  )
+  otherFw <- chainFrameworks(c(plan = NA, c = "plan"))[, framework := "other"]
+  frameworks <- rbind(otherFw, fw)
+  expect_identical(variantChain("fw", "c", frameworks = frameworks), c("c", "b", "plan"))
+  expect_identical(variantChain("other", "c", frameworks = frameworks), c("c", "plan"))
+  res <- resolveZoiRules("fw", "c", rules = rbind(other, rules), frameworks = frameworks)
+  expect_setequal(res$type, c("road", "mine", "pad"))
+  expect_true(all(res$framework == "fw"))
+  expect_identical(res[type == "road"]$zoiM, 2000)
+  res2 <- resolveZoiRules("other", "c", rules = rbind(other, rules), frameworks = frameworks)
+  expect_setequal(res2$type, c("road", "only"))
+  expect_identical(res2[type == "road"]$zoiM, 9999)
+})
+
+test_that("resolveZoiRules on the shipped registry gives one row per type", {
   res <- resolveZoiRules("bathurstCLDF", "plan")
-  expect_identical(nrow(res), 0L)
+  expect_identical(anyDuplicated(res$type), 0L)
   expect_identical(names(res), names(registryColumns("zoiRules")))
+  expect_identical(res[type == "mineActive"]$zoiM, 14000)
+})
+
+test_that("shipped thresholds: three tiers per RAA, contiguous, Desirable lowest", {
+  th <- registry("thresholds")[framework == "bathurstCLDF"]
+  expect_setequal(th$unit, paste("Area", 1:5))
+  for (u in unique(th$unit)) {
+    t <- th[unit == u][order(tierOrder)]
+    expect_identical(t$tier, c("Desirable", "Cautionary", "High Risk"), info = u)
+    expect_identical(t$lower[1], 0, info = u)
+    expect_identical(t$upper[1:2], t$lower[2:3], info = u)
+    expect_identical(t$upper[3], Inf, info = u)
+    expect_true(all(t$units == "km2"), info = u)
+  }
+  a2 <- th[unit == "Area 2"][order(tierOrder)]
+  expect_identical(a2$lower, c(0, 4500, 9000))
 })
 
 test_that("sampleZoi is reproducible, in range, and leaves the RNG untouched", {
@@ -201,7 +254,7 @@ test_that("quoted empty CSV fields become NA, so variantChain still works", {
   on.exit(unlink(f))
   writeLines(c(
     paste(names(registryColumns("frameworks")), collapse = ","),
-    'fw,plan,"",units,unit,areaUnionKm2,byType,unionPrecedence,separate,"",TRUE,"","test fixture"'
+    'fw,plan,"",areaUnionKm2,byType,unionPrecedence,separate,"",TRUE,"","","","test fixture"'
   ), f)
   dt <- readRegistryFile("frameworks", f)
   expect_true(is.na(dt$parentVariant))
@@ -219,12 +272,12 @@ test_that("empty strings in overrides become NA", {
 
 test_that("integer columns in overrides become numeric", {
   ov <- data.table::data.table(
-    studyArea = "bathurstRAA", jurisdiction = "NT", unitsSource = "cldfRAA",
-    unitField = "RAA", crs = "ESRI:102002", resM = 100L, source = NA_character_,
+    studyArea = "bathurstRAA", jurisdiction = "NT", extentSource = "cldfRAA",
+    unitSets = "cldfRAA", crs = "ESRI:102002", resM = 100L, source = NA_character_,
     evidence = "test override"
   )
   dt <- registry("studyAreas", overrides = ov)
-  expect_identical(dt$resM, 100)
+  expect_identical(dt[studyArea == "bathurstRAA"]$resM, 100)
   r <- data.table::copy(chainRules())[, priority := as.integer(priority)]
   expect_true(is.integer(r$priority))
   expect_invisible(validateRegistry("zoiRules", r))
@@ -237,8 +290,8 @@ test_that("missing key values error, naming the column", {
   bad <- data.table::copy(rules)[1, variant := ""]
   expect_error(validateRegistry("zoiRules", bad), "key column variant has missing values")
   ov <- data.table::data.table(
-    studyArea = NA_character_, jurisdiction = "NT", unitsSource = "cldfRAA",
-    unitField = "RAA", crs = "ESRI:102002", resM = 1, source = NA_character_,
+    studyArea = NA_character_, jurisdiction = "NT", extentSource = "cldfRAA",
+    unitSets = "cldfRAA", crs = "ESRI:102002", resM = 1, source = NA_character_,
     evidence = "test override"
   )
   expect_error(registry("studyAreas", overrides = ov),
@@ -251,15 +304,16 @@ test_that("missing key values error, naming the column", {
 test_that("duplicate keys compare columns, not pasted strings", {
   tm <- data.table::data.table(
     sourceFamily = c("a / b", "a"), sourceType = c("c", "b / c"),
-    type = c("x", "y"), source = NA_character_, evidence = "test fixture"
+    type = c("x", "y"), defersToCodeClass = NA_character_,
+    source = NA_character_, evidence = "test fixture"
   )
   expect_invisible(validateRegistry("typeMaps", tm))
   # An override with one of these keys replaces only its own row.
   dt <- registry("typeMaps", overrides = tm)
-  expect_identical(nrow(dt), 2L)
+  expect_identical(nrow(dt), nrow(registry("typeMaps")) + 2L)
   ov <- data.table::copy(tm[1])[, type := "z"]
   dt2 <- applyOverrides("typeMaps", dt, ov)
-  expect_identical(nrow(dt2), 2L)
+  expect_identical(nrow(dt2), nrow(dt))
   expect_identical(dt2[sourceFamily == "a / b"]$type, "z")
   expect_identical(dt2[sourceFamily == "a"]$type, "y")
   expect_error(validateRegistry("typeMaps", rbind(tm, tm[2])), "duplicate key")
@@ -301,4 +355,14 @@ test_that("variantChain and resolveZoiRules validate their tables", {
                                frameworks = fw), "duplicate key")
   bad <- data.table::copy(rules)[1, zoiMaxM := 1]
   expect_error(resolveZoiRules("fw", "c", rules = bad, frameworks = fw), "zoiMaxM")
+})
+
+test_that("countsStatus none is a whole value: the type never counts", {
+  rules <- registry("zoiRules")
+  ok <- data.table::copy(rules)[1, countsStatus := "none"]
+  expect_invisible(validateRegistry("zoiRules", ok))
+  for (cs in c("none|active", "active|none", "none|none")) {
+    bad <- data.table::copy(rules)[1, countsStatus := cs]
+    expect_error(validateRegistry("zoiRules", bad), "none.*alone", info = cs)
+  }
 })

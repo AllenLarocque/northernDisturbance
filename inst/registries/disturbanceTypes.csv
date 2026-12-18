@@ -1,1 +1,37 @@
-type,class,defaultWidthM,recoveryRule,vegSeverity,vegSeverityBasis,vegPrescription,source,evidence
+type,class,metricGroup,defaultWidthM,recoveryRule,inUse,operatingLife,vegSeverity,vegSeverityBasis,vegPrescription,source,evidence
+settlement,settlement,human,,,TRUE,,,,,,Assumption: project type vocabulary and class (Task 6 plan); no source document. Vegetation columns left for Phase 4.
+mineActive,mining,human,,,TRUE,,,,,,Assumption: project type vocabulary and class (Task 6 plan); no source document. Vegetation columns left for Phase 4.
+mineClosed,mining,human,,,FALSE,,,,,,"Assumption: project type vocabulary and class (Task 6 plan); no source document. Vegetation columns left for Phase 4. inUse FALSE (assumption): a closed or past mine is out of use by definition of the type, so it reads as inactive; its closure year is unknown unless a dated transition gives it."
+mineralExploration,mining,human,,,TRUE,,,,,,Assumption: project type vocabulary and class (Task 6 plan); no source document. Vegetation columns left for Phase 4.
+quarry,mining,human,,,TRUE,,,,,,Assumption: project type vocabulary and class (Task 6 plan); no source document. Vegetation columns left for Phase 4.
+camp,facility,human,,,TRUE,,,,,,Assumption: project type vocabulary and class (Task 6 plan); no source document. Vegetation columns left for Phase 4.
+industrial,facility,human,,,TRUE,,,,,,Assumption: project type vocabulary and class (Task 6 plan); no source document. Vegetation columns left for Phase 4.
+powerGeneration,facility,human,,,TRUE,,,,,,Assumption: project type vocabulary and class (Task 6 plan); no source document. Vegetation columns left for Phase 4.
+communication,facility,human,,,TRUE,,,,,,Assumption: project type vocabulary and class (Task 6 plan); no source document. Vegetation columns left for Phase 4.
+fuelStorage,facility,human,,,TRUE,,,,,,Assumption: project type vocabulary and class (Task 6 plan); no source document. Vegetation columns left for Phase 4.
+stagingArea,facility,human,,,TRUE,,,,,,Assumption: project type vocabulary and class (Task 6 plan); no source document. Vegetation columns left for Phase 4.
+misc,facility,human,,,TRUE,,,,,,Assumption: project type vocabulary and class (Task 6 plan); no source document. Vegetation columns left for Phase 4.
+airstrip,transport,human,,,TRUE,,,,,,Assumption: project type vocabulary and class (Task 6 plan); no source document. Vegetation columns left for Phase 4.
+highway,road,human,60,,TRUE,,,,,"BCRP 2017b, Caribou Range Assessment and Technical Information, Appendix B","defaultWidthM: feature width of code HW in CLDF App. B p.B3, Table 1. Type key and class are project vocabulary (Task 6 plan)."
+allSeasonRoad,road,human,10,,TRUE,,,,,"BCRP 2017b, Caribou Range Assessment and Technical Information, Appendix B","defaultWidthM: feature width of code AR in CLDF App. B p.B3, Table 1. Type key and class are project vocabulary (Task 6 plan)."
+haulRoad,road,human,20,,TRUE,,,,,"BCRP 2017b, Caribou Range Assessment and Technical Information, Appendix B","defaultWidthM: feature width of code MAR in CLDF App. B p.B3, Table 1. Type key and class are project vocabulary (Task 6 plan)."
+winterRoad,road,human,12,,TRUE,,,,,"BCRP 2017b, Caribou Range Assessment and Technical Information, Appendix B","defaultWidthM: feature width of code WR in CLDF App. B p.B4, Table 1. Type key and class are project vocabulary (Task 6 plan)."
+winterRoadTC,road,human,40,,TRUE,,,,,"BCRP 2017b, Caribou Range Assessment and Technical Information, Appendix B","defaultWidthM: feature width of code WR_TC in CLDF App. B p.B4, Table 1. Type key and class are project vocabulary (Task 6 plan)."
+powerline,linear,human,30,,TRUE,,,,,"BCRP 2017b, Caribou Range Assessment and Technical Information, Appendix B","defaultWidthM: feature width of code EC in CLDF App. B p.B3, Table 1. Type key and class are project vocabulary (Task 6 plan)."
+cutline,linear,human,,,TRUE,,,,,,Assumption: project type vocabulary and class (Task 6 plan); no source document. Vegetation columns left for Phase 4.
+seismic,linear,human,,,TRUE,,,,,,Assumption: project type vocabulary and class (Task 6 plan); no source document. Vegetation columns left for Phase 4.
+trail,linear,human,,,TRUE,,,,,,Assumption: project type vocabulary and class (Task 6 plan); no source document. Vegetation columns left for Phase 4.
+oilGas,other,human,,,TRUE,,,,,,Assumption: project type vocabulary and class (Task 6 plan); no source document. Vegetation columns left for Phase 4.
+forestry,other,human,,,TRUE,,,,,,Assumption: project type vocabulary and class (Task 6 plan); no source document. Vegetation columns left for Phase 4.
+geotechnical,other,human,,,TRUE,,,,,,Assumption: project type vocabulary and class (Task 6 plan); no source document. Vegetation columns left for Phase 4.
+research,other,human,,,TRUE,,,,,,Assumption: project type vocabulary and class (Task 6 plan); no source document. Vegetation columns left for Phase 4.
+recreation,other,human,,,TRUE,,,,,,Assumption: project type vocabulary and class (Task 6 plan); no source document. Vegetation columns left for Phase 4.
+remediation,other,human,,,FALSE,,,,,,"Assumption: project type vocabulary and class (Task 6 plan); no source document. Vegetation columns left for Phase 4. inUse FALSE (assumption): a site under remediation is out of use by definition of the type, so it reads as inactive; its closure year is unknown unless a dated transition gives it."
+culvert,other,human,,,TRUE,,,,,,Assumption: project type vocabulary and class (Task 6 plan); no source document. Vegetation columns left for Phase 4.
+bridge,other,human,,,TRUE,,,,,,Assumption: project type vocabulary and class (Task 6 plan); no source document. Vegetation columns left for Phase 4.
+other,other,human,,,TRUE,,,,,,Assumption: project type vocabulary and class (Task 6 plan); no source document. Vegetation columns left for Phase 4.
+unknown,other,human,,,TRUE,,,,,,Assumption: project type vocabulary and class (Task 6 plan); no source document. Vegetation columns left for Phase 4.
+marinePort,transport,human,,,TRUE,,,,,"BCRP 2017b, Caribou Range Assessment and Technical Information, Appendix B","Type from code PORT, CLDF App. B p.B6, Table 2 (proposed marine ports or laydown areas tied to future mineral projects in Nunavut). Type key and class are project vocabulary. Vegetation columns left for Phase 4."
+ilcCodeSL,linear,human,,,TRUE,,,,,https://www.apps.geomatics.gov.nt.ca/arcgis/rest/services/GNWT/Environment_LCC/MapServer/213,"Cutlines of the GNWT ILC: FCODE SL is DisturbanceType Cutline on ILC layer 213 (read live 2026-12-16: all 24,676 SL lines have that label, Source NRCAN250K, no year and ZOI 500). The key keeps the code's name. The code is not in CLDF App. B. Class linear: a line layer. Vegetation columns left for Phase 4."
+fire,natural,fire,,,TRUE,,,,,,"Assumption: project type for wildfire burn scars (class natural), needed by the ECCC boreal framework (fire in a 40-year window, unbuffered). No source document read for the type key. Vegetation columns left for Phase 4."
+fireSnapshot,natural,fire,,,TRUE,,,,,,"Assumption: project type for ECCC fire layer 103, a snapshot of fire in the last 40 years dated at the layer vintage, not at each burn (class natural, same method group as fire). No source document read for the type key."
