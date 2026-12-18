@@ -323,3 +323,136 @@
   framework (evidence in `zoiRules.csv`).
 * The `Class` labels of the live ECCC layers are mapped (typeMaps family `eccc`), so
   `adaptECCC()` reads them without an override.
+* Corrections of single source records are data: the new registry `recordCorrections`
+  (`sourceKey`, `sourceID`, `field`, `value`, `source`, `evidence`) lists records that the
+  type mapping gets wrong (see `?recordCorrections`). Every adapter applies them itself, once
+  a record's ID and mapped type are known and before any decision that depends on the type
+  (ILC label and code agreement, line widths, zone rules and priorities, which zone the source
+  supplies), so the adapters return corrected features whether called directly or through
+  `runAdapters()`. The adapters take `corrections` (`NULL`: the shipped registry) and `types`.
+  `runAdapters()` checks `corrections` once for the build, hands that checked copy to every
+  adapter and returns a new table with `nFeatures` and `usage` per row (`applied`,
+  `noFeatureRetained`, `sourceNotInBuild`), with one message for the unused rows. The table is
+  checked at the start of every adapter call and build, also when every layer is empty. It
+  matches the argument names of the sources registry as a call of the adapter would. An
+  adapter called on its own checks and uses the `corrections` it is given, also while a build
+  runs; the package keeps no state between calls.
+* A row applies to every feature of its record: its `sourceID` in the sources of one
+  **record namespace**, a new column `recordNamespace` of the sources registry (empty, or
+  only white space of any kind, Unicode spaces included: the source's own key; only a name, so no source of that key need be in the catalog).
+  `ilcLinesAfterECCC` and `ilcAreasAfterECCC` hold the records of `ilcLines` and
+  `ilcAreas`, with the same UID. Within one layer an adapter gives an ID one
+  feature.
+* `field` is `type` for now (`correctionFields()`); a field and its checks are one handler.
+  Where a correction changes the type, the zone the source record supplies for the old type
+  is not used; a row that confirms the type keeps it. Two rows for one record and field,
+  an unknown `sourceKey` in a table given by the caller, an unknown type and a change of
+  metric group stop the call, naming the rows. A shipped row whose source is not in the
+  build's sources registry (no source of its namespace) is unused, and its value is not checked.
+* The features get a column `corrected`, naming the fields a correction set (`NA` if none).
+  An object without it is upgraded with `NA`, without the checks of the older lifecycle
+  schema. **Features built before this version carry no correction: build them again from
+  their layers.**
+* First correction: ILC area 1002082, the Tundra Gold Mine site, is `mineClosed`, not
+  `remediation` (CLDF App. B puts past mine sites under remediation in MINE_PAST).
+* Threshold crossings across replicates:
+  * `tierOf(value, ladder)` exports the boundary rule: the tier of each value on the
+    thresholds of one framework, unit and metric, honouring `upperInclusive`. It and
+    `assignTier()` call the same internal helpers (ladder checks, then value placement);
+    `assignTier()` gives the same tiers and messages as before.
+  * `collectMetrics(dir, scenario, expected, units)` reads each replicate
+    `<dir>/<scenario>/r<k>/` (`manifest.csv`, `frameworkReport/frameworkMetrics.csv`,
+    `DONE`). `expected` is a function of the replicate returning its whole current
+    manifest. It must have the fields the scenario runner always writes (`row.scenario`,
+    `replicate`, `ndRef`, `formatVersion`, `runSeed`, `row.start`, `row.end`,
+    `row.reportInterval`; present as `NA` is not missing) and name the replicate.
+    * A status, and the call goes on: `failed` (not run; no `DONE`; `manifest.csv`
+      missing or malformed, a ragged record included; no `frameworkMetrics.csv`; refused
+      by a caller's `check`), `stale` (a manifest name in one and not the other, or a value
+      that differs), `complete`, or `unexpected` (a folder outside the expected
+      replicates). Only complete replicates contribute metrics.
+    * The call stops on an `expected` that is not such a function, and on a complete
+      replicate whose `frameworkMetrics.csv` is unreadable, has other columns, has a
+      record the reader discards or warns about, holds rows of another scenario or
+      replicate or a non-finite value, or does not fit the report grid.
+    * The report grid comes from the manifest and the reporting units, never from the
+      rows: the years of the schedule (`row.start`, `row.end`, `row.reportInterval`) or
+      `years`; the variants of `row.frameworks` with their effective metric
+      (`frameworkMethod()`, so a child variant inherits it); the reporting units of the
+      study area's unit sets that `frameworkUnits` lists per framework. As in the report
+      writer, a framework needs one unit; a unit set may give none. Required rows (`type`
+      `NA`) must fill it with one row each; contribution rows may be any subset of it,
+      unique on the full key with the `type`. With `fireTreatment` `none` the fire and
+      total percent rows are dropped and not required.
+  * `annualTiers()`, `tierCrossings()` and `tierOccupancy()` take the `collectMetrics()`
+    result, which carries the report's units, or a metrics table with `units` given:
+    the units decide a unit's unit set, so they are never optional.
+    `annualTiers()` tiers the metrics through `assignTier()` (its eligibility from
+    `frameworkUnits`, the thresholds registry as ladders) and stops where a tier the run
+    wrote differs. `tierCrossings()` returns the first year each replicate reaches each
+    tier (a jump crosses every tier between) together with that annual history;
+    `crossingSummary(crossings, years, status)` gives the share of the replicates at risk
+    that ever crossed (`NA`, never 0, when none is at risk) and the share at or above in
+    each year, and stops if the crossings and history disagree or `status` repeats a
+    replicate; `tierOccupancy()` gives the share in each tier per year. Tier orders are
+    the ladder's own numbers. These are shares of replicates, not probabilities.
+    `forecastCoverage` is optional (`NA` when not given) until the coverage table exists.
+* Zone-of-influence sensitivity:
+  * The frameworks registry has a column `zoiScale`, the variant's own factor on every
+    zone width (never inherited; empty is 1; it must be a finite number above 0).
+    `frameworkMethod()` returns it. A new override row may omit it and gets 1, so
+    custom tables written before the column still work.
+  * New shipped variants `zoiHalf` (0.5) and `zoiDouble` (2) of `bathurstCLDF` and
+    `ecccBoreal`, children of `plan` with `methodVerified` `FALSE` and no zoiRules rows
+    of their own. Half and double are arbitrary bounds for a sensitivity check, not a
+    method; their rows are never tiered.
+  * `variantZoiRules()` gives the rules `buildInfluence()` uses: resolved, one draw per
+    seed on the unscaled range, then `zoiM`, `zoiMaxM` and `zoiUsedM` times `zoiScale`.
+    A ranged rule of 1000 to 2000 m under a scale of 2 reads 2000 to 4000 m, and its draw
+    is exactly twice the unscaled draw with the same seed.
+  * `buildInfluence()` scales the chosen width (feature override or rule) before adding
+    the footprint half-width: a 3000 m override under `zoiHalf` buffers a line by 1500 m
+    plus its half-width. Under `uniform:<M>` the widths must equal M times the scale (an
+    ECCC line gets 1000 m under `zoiDouble`); fire stays 0. Such frameworks take fixed
+    widths only: a ranged rule of a counting type stops the call, before overrides
+    are applied, so an override cannot stand in for a draw. `zoiUsedM` in the result is
+    the scaled width.
+  * Precedence of feature overrides: the child rule wins. An override inherited from a
+    variant above the one whose zoiRules row applies to the feature's type is dropped,
+    with a message counting them by type. A pure scaling variant (no rows of its own)
+    keeps and scales the plan's overrides.
+  * `hypotheticalTier()` gives, for rows of a variant under `plan`, the tier the same row
+    would get on the plan's ladder through `assignTier()` (same eligibility and
+    boundaries); `NA` for plan rows, ineligible rows and variants outside the plan's
+    chain; framework and variant are matched as two columns. `tier` itself stays `NA`
+    for every variant.
+* Access-weighted potential seam (off unless a caller passes a weights table):
+  * `validateAccessWeights()` checks a table with columns exactly `roadTypes`, `minKm`,
+    `maxKm`, `weight`, `source`, `evidence`: `|`-separated road types of the
+    disturbanceTypes registry (no empty, leading or trailing `|`), each type in one set
+    only; per set, bands from 0 km with no gaps or overlaps (`minKm` included, `maxKm`
+    excluded), the last ending at `Inf`; weights finite and at least 0; evidence never
+    empty.
+  * `accessPolygonBands()` gives each potential polygon a band, one row of the table:
+    per set, the row its distance to the nearest road of the set falls in (0 where a road
+    touches it, infinite where the set has no road); across sets, the row of largest
+    weight, ties to the nearer road, then the first row. `accessPolygonWeights()` gives
+    that row's weight. Roads of other types, such as winter roads under an
+    all-season-only table, are ignored.
+  * `accessBandTable()` gives one row per band (rows of equal weight stay separate). A
+    band's available area is the planar area of the union of its polygons of the highest
+    base rank in the layer, so overlaps count once and a band without top-rank ground is
+    never drawn. Probabilities are normalised in log space over the bands with a weight
+    and available area above 0, so an extreme weight on a band that cannot be drawn never
+    erases one that can. Invalid (self-intersecting) polygons are repaired with
+    `terra::makeValid()` before the union, for areas only.
+  * `accessBandDraw()` draws one band per generator step with probability
+    proportional to weight times available area (the `step`-th uniform of the stream
+    `seed`, usually `streamSeed(runSeed, "accessBand")`) and promotes only that band's
+    polygons of the global top base rank (`Potential = PotentialBase + 1`); every other
+    polygon keeps its base rank, so fallback goes to free top-rank ground elsewhere
+    before lower ranks. `PotentialBase` is added and reused by later calls. With no
+    drawable band it keeps the base ranking and says so; it stops when the top rank is
+    too large for `+ 1` to clear it. Not for origins the generator sites by
+    probability (their weights are keyed by `Potential` value). Induced development is
+    not modelled.

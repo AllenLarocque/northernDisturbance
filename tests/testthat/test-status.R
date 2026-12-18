@@ -375,7 +375,7 @@ test_that("a plan rule counts a recovered feature; a stricter variant does not",
   fw <- registry("frameworks", data.frame(
     framework = "bathurstCLDF", variant = "bestScience", parentVariant = "plan",
     metric = NA_character_, bufferRule = NA_character_, mergeRule = NA_character_,
-    fireTreatment = NA_character_, specialFun = NA_character_, methodVerified = FALSE,
+    fireTreatment = NA_character_, specialFun = NA_character_, methodVerified = FALSE, zoiScale = NA_real_,
     countsInventories = NA_character_, countsOrigins = NA_character_,
     source = NA_character_, evidence = "test"))
   rules <- registry("zoiRules", data.frame(

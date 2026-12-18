@@ -33,7 +33,7 @@ fwChild <- function(...) {
     framework = "ecccBoreal", variant = "test", parentVariant = "plan",
     metric = NA_character_, bufferRule = NA_character_, mergeRule = NA_character_,
     fireTreatment = NA_character_, specialFun = NA_character_,
-    methodVerified = FALSE, countsInventories = NA_character_,
+    methodVerified = FALSE, zoiScale = NA_real_, countsInventories = NA_character_,
     countsOrigins = NA_character_, source = NA_character_, evidence = "test", ...,
     stringsAsFactors = FALSE))
 }
@@ -52,7 +52,7 @@ test_that("frameworkMethod inherits the method along the chain; its own flags st
     framework = "ecccBoreal", variant = "test", parentVariant = "plan",
     metric = NA_character_, bufferRule = "uniform:1000", mergeRule = NA_character_,
     fireTreatment = NA_character_, specialFun = NA_character_,
-    methodVerified = FALSE, countsInventories = NA_character_,
+    methodVerified = FALSE, zoiScale = NA_real_, countsInventories = NA_character_,
     countsOrigins = NA_character_, source = NA_character_, evidence = "test"))
   expect_identical(frameworkMethod("ecccBoreal", "test", fw2)$bufferRule, "uniform:1000")
   # The parent's methodVerified is not inherited.
@@ -308,7 +308,7 @@ test_that("calibrated needs a verified method, the plan variant and a reference 
   child <- rbind(fw, data.table::data.table(
     framework = "bathurstCLDF", variant = "wider", parentVariant = "plan",
     metric = NA_character_, bufferRule = NA_character_, mergeRule = NA_character_,
-    fireTreatment = NA_character_, specialFun = NA_character_, methodVerified = TRUE,
+    fireTreatment = NA_character_, specialFun = NA_character_, methodVerified = TRUE, zoiScale = NA_real_,
     countsInventories = NA_character_, countsOrigins = NA_character_,
     source = NA_character_, evidence = "test"))
   out <- assignTier(rbind(fcRows(), fcRows("wider")), frameworks = child, role = "reference")

@@ -215,7 +215,7 @@ test_that("shipped registries: ECCC rows and the thresholds metric column", {
                    c("ecccNT1Range", "nt1Range|nt1Regions", "250"))
   us <- registry("unitSets")[unitSet == "nt1Regions"]
   expect_identical(c(us$unitsSource, us$unitField), c("ecccNT1Regions", "REGION"))
-  fw <- registry("frameworks")[framework == "ecccBoreal"]
+  fw <- registry("frameworks")[framework == "ecccBoreal" & variant == "plan"]
   expect_identical(c(fw$variant, fw$metric, fw$bufferRule, fw$mergeRule, fw$fireTreatment),
                    c("plan", "percentDisturbed", "uniform:500", "unionFire", "merged:40"))
   expect_identical(registry("disturbanceTypes")[type == "fire"]$class, "natural")

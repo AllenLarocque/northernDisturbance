@@ -4,7 +4,7 @@ chainFrameworks <- function(parents = c(plan = NA, b = "plan", c = "b")) {
     framework = "fw", variant = names(parents), parentVariant = unname(parents),
     metric = "areaUnionKm2",
     bufferRule = "byType", mergeRule = "unionPrecedence", fireTreatment = "separate",
-    specialFun = NA_character_, methodVerified = TRUE,
+    specialFun = NA_character_, methodVerified = TRUE, zoiScale = NA_real_,
     countsInventories = NA_character_, countsOrigins = NA_character_,
     source = NA_character_, evidence = "test fixture"
   )
@@ -22,7 +22,7 @@ test_that("registryKeys() names every registry and its key columns", {
   k <- registryKeys()
   expect_setequal(names(k), c("studyAreas", "unitSets", "frameworkUnits", "herds", "sources", "typeMaps",
                               "disturbanceTypes", "zoiRules", "frameworks",
-                              "thresholds", "generatorMaps"))
+                              "thresholds", "generatorMaps", "recordCorrections"))
   expect_identical(k$zoiRules, c("type", "framework", "variant"))
   expect_identical(k$frameworks, c("framework", "variant"))
 })
@@ -254,11 +254,12 @@ test_that("quoted empty CSV fields become NA, so variantChain still works", {
   on.exit(unlink(f))
   writeLines(c(
     paste(names(registryColumns("frameworks")), collapse = ","),
-    'fw,plan,"",areaUnionKm2,byType,unionPrecedence,separate,"",TRUE,"","","","test fixture"'
+    'fw,plan,"",areaUnionKm2,byType,unionPrecedence,separate,"",TRUE,"","","","","test fixture"'
   ), f)
   dt <- readRegistryFile("frameworks", f)
   expect_true(is.na(dt$parentVariant))
   expect_true(is.na(dt$specialFun))
+  expect_true(is.na(dt$zoiScale))
   expect_true(is.na(dt$source))
   expect_identical(variantChain("fw", "plan", frameworks = dt), "plan")
 })
